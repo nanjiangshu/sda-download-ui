@@ -134,4 +134,33 @@ describe("config loading functions", () => {
       ).toThrow();
     },
   );
+
+  test("parse config leaves refresh options unset by default", () => {
+    const result = parseConfig(JSON.stringify(completeConfig));
+    expect(result.oidcRefreshTokens).toBeUndefined();
+    expect(result.sessionMaxAgeSeconds).toBeUndefined();
+  });
+
+  test("parse config accepts explicit refresh options", () => {
+    const result = parseConfig(
+      JSON.stringify({
+        ...completeConfig,
+        oidcRefreshTokens: false,
+        sessionMaxAgeSeconds: 3600,
+      }),
+    );
+    expect(result.oidcRefreshTokens).toBe(false);
+    expect(result.sessionMaxAgeSeconds).toBe(3600);
+  });
+
+  test.each([0, -1, 1.5, 30 * 24 * 60 * 60 + 1, "3600"])(
+    "parse config rejects an invalid sessionMaxAgeSeconds (%s)",
+    (value) => {
+      expect(() =>
+        parseConfig(
+          JSON.stringify({ ...completeConfig, sessionMaxAgeSeconds: value }),
+        ),
+      ).toThrow();
+    },
+  );
 });
