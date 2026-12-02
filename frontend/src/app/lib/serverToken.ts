@@ -118,6 +118,9 @@ export async function clearServerToken(): Promise<void> {
 export type SessionData = {
   token: string;
   publicKey?: { key: string; pemChecksum: string } | null;
+  // OIDC subject (`sub`) of the signed-in user, used to bind short-lived
+  // server-issued tokens (e.g. TAR selection tokens) to the user.
+  subject?: string;
 };
 
 export async function getSession(): Promise<SessionData | null> {
@@ -126,6 +129,7 @@ export async function getSession(): Promise<SessionData | null> {
   return {
     token: jwt.accessToken,
     publicKey: jwt.publicKey ?? null,
+    ...(typeof jwt.sub === "string" ? { subject: jwt.sub } : {}),
   };
 }
 
