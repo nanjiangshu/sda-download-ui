@@ -1,13 +1,16 @@
 import Link from "next/link";
 import type { DatasetMetadata } from "../actions/datasets";
 import DatasetSize from "./DatasetSize";
+import AccessExpiryBadge from "./AccessExpiryBadge";
 import { formatDatasetDate, formatFileCount } from "../lib/datasetFormat";
 
 type DatasetCardProps = {
   dataset: DatasetMetadata;
+  /** Reference time (ms) used to flag access grants that expire soon. */
+  now: number;
 };
 
-export default function DatasetCard({ dataset }: DatasetCardProps) {
+export default function DatasetCard({ dataset, now }: DatasetCardProps) {
   return (
     <div className="col col-lg-4 p-2">
       <div className="card shadow-sm">
@@ -29,6 +32,14 @@ export default function DatasetCard({ dataset }: DatasetCardProps) {
             </span>
             <DatasetSize size={dataset.size} />
           </div>
+          {dataset.accessExpiresAt && (
+            <div className="mb-3">
+              <AccessExpiryBadge
+                expiresAt={dataset.accessExpiresAt}
+                now={now}
+              />
+            </div>
+          )}
           <div className="text-left">
             <Link
               className="btn btn-secondary"
