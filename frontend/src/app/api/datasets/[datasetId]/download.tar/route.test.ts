@@ -2,7 +2,7 @@ import { describe, expect, test, vi, beforeEach, afterEach } from "vitest";
 import { GET, HEAD } from "./route";
 import { NextRequest } from "next/server";
 import type { SessionData } from "@/app/lib/serverToken";
-import { MAX_TAR_SELECTION } from "@/app/lib/constants";
+import { createSelectionToken, sortTarFiles } from "@/app/lib/selectionToken";
 
 const sdaBaseUrl = "http://test.local";
 
@@ -14,6 +14,12 @@ vi.mock(import("server-only"), () => ({}));
 vi.mock("@/app/lib/config", () => ({
   getConfig: async () => ({
     sdaBaseUrl,
+  }),
+}));
+
+vi.mock("@/app/lib/auth", () => ({
+  getAuthConfig: () => ({
+    nextAuthSecret: "test-secret-test-secret-test-secret-test",
   }),
 }));
 
@@ -68,7 +74,21 @@ vi.mock(import("@/app/actions/datasets"), async (importOriginal) => {
 const validSession: SessionData = {
   token: "tok",
   publicKey: { key: "PUBKEY", pemChecksum: "pem123" },
+  subject: "alice",
 };
+
+// Mint a selection token the same way POST .../download-selection does.
+async function mintSelection(
+  fileIds: string[],
+  opts: { subject?: string; files?: MockFile[] } = {},
+) {
+  return createSelectionToken({
+    subject: opts.subject ?? "alice",
+    datasetId: "ds1",
+    sortedFiles: sortTarFiles(opts.files ?? datasetState.files),
+    selected: new Set(fileIds),
+  });
+}
 
 const F1: MockFile = {
   fileId: "f1",
@@ -165,9 +185,11 @@ function installDefaultFetch() {
   });
 }
 
-function makeReq(opts: { fileIds?: string } = {}) {
+function makeReq(opts: { fileIds?: string; selection?: string } = {}) {
   const url = new URL("http://localhost/api/datasets/ds1/download.tar");
   if (opts.fileIds !== undefined) url.searchParams.set("fileIds", opts.fileIds);
+  if (opts.selection !== undefined)
+    url.searchParams.set("selection", opts.selection);
   return {
     req: new NextRequest(url),
     params: Promise.resolve({ datasetId: "ds1" }),
@@ -245,52 +267,100 @@ describe("GET /api/datasets/[datasetId]/download.tar", () => {
     await expect(resp.json()).resolves.toMatchObject({ status: 400 });
   });
 
-  test("400 when fileIds query parameter is empty / whitespace-only", async () => {
+  test("400 when the legacy fileIds query parameter is used", async () => {
     sessionState.current = validSession;
-    const { req, params } = makeReq({ fileIds: " , ," });
-    const resp = await GET(req, { params });
-    expect(resp.status).toBe(400);
-  });
-
-  test("400 when fileIds exceeds the per-request maximum", async () => {
-    sessionState.current = validSession;
-    const ids = Array.from(
-      { length: MAX_TAR_SELECTION + 1 },
-      (_, i) => `f${i}`,
-    ).join(",");
-    const { req, params } = makeReq({ fileIds: ids });
-    const resp = await GET(req, { params });
-    expect(resp.status).toBe(400);
-  });
-
-  test("400 when the whole dataset exceeds the per-request maximum", async () => {
-    sessionState.current = validSession;
-    // No fileIds → archive every file. Make the dataset bigger than the cap.
-    datasetState.files = Array.from(
-      { length: MAX_TAR_SELECTION + 1 },
-      (_, i) => ({
-        fileId: `f${i}`,
-        filePath: `path/${i}.c4gh`,
-        size: 1,
-        decryptedSize: 1,
-        checksums: [],
-        downloadUrl: "",
-      }),
-    );
-    const { req, params } = makeReq();
+    const fetchSpy = vi.spyOn(globalThis, "fetch");
+    const { req, params } = makeReq({ fileIds: "f1,f2" });
     const resp = await GET(req, { params });
     expect(resp.status).toBe(400);
     await expect(resp.json()).resolves.toMatchObject({
-      error: expect.stringContaining(`capped at ${MAX_TAR_SELECTION}`),
-      status: 400,
+      error: expect.stringContaining("download-selection"),
+    });
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  test("400 when the selection query parameter is empty", async () => {
+    sessionState.current = validSession;
+    const { req, params } = makeReq({ selection: "" });
+    const resp = await GET(req, { params });
+    expect(resp.status).toBe(400);
+  });
+
+  test("400 when the selection token is not a valid token", async () => {
+    sessionState.current = validSession;
+    const { req, params } = makeReq({ selection: "garbage" });
+    const resp = await GET(req, { params });
+    expect(resp.status).toBe(400);
+    await expect(resp.json()).resolves.toMatchObject({
+      error: expect.stringContaining("invalid"),
     });
   });
 
-  test("400 when fileIds selection matches no files in dataset", async () => {
+  test("403 when the selection token was minted for another user", async () => {
     sessionState.current = validSession;
-    const { req, params } = makeReq({ fileIds: "does-not-exist" });
+    const selection = await mintSelection(["f1"], { subject: "mallory" });
+    const { req, params } = makeReq({ selection });
+    const resp = await GET(req, { params });
+    expect(resp.status).toBe(403);
+  });
+
+  test("409 when the dataset file list changed after the token was minted", async () => {
+    sessionState.current = validSession;
+    const selection = await mintSelection(["f1"], { files: [F1] });
+    const { req, params } = makeReq({ selection });
+    const resp = await GET(req, { params });
+    expect(resp.status).toBe(409);
+  });
+
+  test("400 when the selection token selects no files", async () => {
+    sessionState.current = validSession;
+    const selection = await mintSelection([]);
+    const { req, params } = makeReq({ selection });
     const resp = await GET(req, { params });
     expect(resp.status).toBe(400);
+  });
+
+  test("has no file-count cap for selections or whole datasets", async () => {
+    sessionState.current = validSession;
+    // Well above the old 200-file URL-driven cap.
+    const many: MockFile[] = Array.from({ length: 1500 }, (_, i) => ({
+      fileId: `f${i}`,
+      filePath: `path/${String(i).padStart(5, "0")}.c4gh`,
+      size: 1,
+      decryptedSize: 1,
+      checksums: [],
+      downloadUrl: "",
+    }));
+    datasetState.files = many;
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (_input, init) => {
+      const method = (init?.method || "GET").toUpperCase();
+      // Empty c4gh header + 1 content byte → one 1024-byte entry per file.
+      return method === "HEAD"
+        ? new Response(null, { headers: { "content-length": "1" } })
+        : new Response(new Uint8Array(0));
+    });
+    const params = Promise.resolve({ datasetId: "ds1" });
+
+    const whole = await HEAD(
+      new NextRequest("http://localhost/api/datasets/ds1/download.tar"),
+      { params },
+    );
+    expect(whole.status).toBe(200);
+    expect(whole.headers.get("content-length")).toBe(
+      String(1500 * 1024 + 1024),
+    );
+
+    const selection = await mintSelection(
+      many.slice(0, 1200).map((f) => f.fileId),
+    );
+    expect(selection.length).toBeLessThan(1024);
+    const url = new URL("http://localhost/api/datasets/ds1/download.tar");
+    url.searchParams.set("selection", selection);
+    const picked = await HEAD(new NextRequest(url), { params });
+    expect(picked.status).toBe(200);
+    expect(picked.headers.get("content-length")).toBe(
+      String(1200 * 1024 + 1024),
+    );
   });
 
   test("400 when dataset has no files", async () => {
@@ -424,10 +494,10 @@ describe("GET /api/datasets/[datasetId]/download.tar", () => {
     expect(first).toEqual(second);
   });
 
-  test("fileIds selection filters the archive to a single entry", async () => {
+  test("selection token filters the archive to a single entry", async () => {
     sessionState.current = validSession;
     installDefaultFetch();
-    const { req, params } = makeReq({ fileIds: "f2" });
+    const { req, params } = makeReq({ selection: await mintSelection(["f2"]) });
     const resp = await GET(req, { params });
     expect(resp.status).toBe(200);
 
@@ -492,7 +562,7 @@ describe("GET /api/datasets/[datasetId]/download.tar", () => {
   test("Content-Length adjusts to the selection", async () => {
     sessionState.current = validSession;
     installDefaultFetch();
-    const { req, params } = makeReq({ fileIds: "f2" });
+    const { req, params } = makeReq({ selection: await mintSelection(["f2"]) });
     const resp = await GET(req, { params });
     // single entry (1024) + trailer (1024) = 2048
     expect(resp.headers.get("content-length")).toBe("2048");

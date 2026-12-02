@@ -23,7 +23,11 @@ import {
   TAR_TRAILER_LEN,
   type PlannedEntry,
 } from "@/app/lib/tar";
-import { MAX_TAR_SELECTION } from "@/app/lib/constants";
+import {
+  resolveSelectionToken,
+  SelectionTokenError,
+  sortTarFiles,
+} from "@/app/lib/selectionToken";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -91,24 +95,18 @@ async function handle(
     );
   }
 
-  const fileIdsParam = request.nextUrl.searchParams.get("fileIds");
-  // The selectedFileIds == null case is left here to wire a full dataset download later.
-  let selectedFileIds: Set<string> | null = null;
-  if (fileIdsParam !== null) {
-    const ids = fileIdsParam
-      .split(",")
-      .map((s) => s.trim())
-      .filter((s) => s.length > 0);
-    if (ids.length === 0) {
-      return errorResponse(400, "fileIds query parameter is empty.");
-    }
-    if (ids.length > MAX_TAR_SELECTION) {
-      return errorResponse(
-        400,
-        `Too many fileIds; maximum is ${MAX_TAR_SELECTION}.`,
-      );
-    }
-    selectedFileIds = new Set(ids);
+  // Selections are never passed as fileIds in the URL (request-line limits
+  // of reverse proxies); the browser first exchanges them for a signed token
+  // via POST .../download-selection. No token means the whole dataset.
+  if (request.nextUrl.searchParams.has("fileIds")) {
+    return errorResponse(
+      400,
+      "The fileIds query parameter is no longer supported. Create a selection with POST /api/datasets/{datasetId}/download-selection.",
+    );
+  }
+  const selectionToken = request.nextUrl.searchParams.get("selection");
+  if (selectionToken !== null && selectionToken.length === 0) {
+    return errorResponse(400, "selection query parameter is empty.");
   }
 
   const { sdaBaseUrl } = await getConfig();
@@ -129,32 +127,33 @@ async function handle(
   }
 
   // We need a deterministic order for the files to ensure a stable TAR layout and ETag (for resuming),
-  // here we chose to sort by filePath but any deterministic order should work work.
-  const files = (
-    selectedFileIds
-      ? allFiles.filter((f) => selectedFileIds!.has(f.fileId))
-      : allFiles
-  ) // The selectedFileIds == null case is left here to wire a full dataset download later.
-    .sort((a, b) =>
-      a.filePath < b.filePath ? -1 : a.filePath > b.filePath ? 1 : 0,
-    );
+  // and so that selection-token bitmap indices line up with the minting side.
+  const sortedFiles = sortTarFiles(allFiles);
+  let files: DatasetFile[];
+  if (selectionToken !== null) {
+    try {
+      files = await resolveSelectionToken({
+        token: selectionToken,
+        subject: sessionData.subject,
+        datasetId,
+        sortedFiles,
+      });
+    } catch (e) {
+      if (e instanceof SelectionTokenError) {
+        return errorResponse(e.status, e.message);
+      }
+      throw e;
+    }
+  } else {
+    files = sortedFiles;
+  }
 
   if (files.length === 0) {
     return errorResponse(
       400,
-      selectedFileIds
-        ? "No files match the requested fileIds."
+      selectionToken !== null
+        ? "The selection does not contain any files."
         : "Dataset has no files to download.",
-    );
-  }
-
-  // Guard the whole-dataset path. The selection path is already capped by
-  // the fileIds check above; this catches a request with no fileIds against
-  // a dataset that happens to have more files than we can handle in one go.
-  if (files.length > MAX_TAR_SELECTION) {
-    return errorResponse(
-      400,
-      `Dataset has ${files.length} files; per-request TAR is capped at ${MAX_TAR_SELECTION}. Select a subset of files instead.`,
     );
   }
 
