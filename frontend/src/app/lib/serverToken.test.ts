@@ -378,6 +378,27 @@ describe("getSession", () => {
     });
   });
 
+  it("exposes the OIDC subject when the JWT carries one", async () => {
+    const encoded = await encodeCookie(
+      {
+        sub: "user-123",
+        accessToken: "at",
+        expiresAt: nowSec() + 60,
+        publicKey: null,
+      },
+      300,
+    );
+    vi.mocked(cookies).mockResolvedValue(
+      makeStore({ "next-auth.session-token": encoded }) as never,
+    );
+
+    await expect(getSession()).resolves.toEqual({
+      token: "at",
+      publicKey: null,
+      subject: "user-123",
+    });
+  });
+
   it("hides refreshToken and expiresAt from the projected shape", async () => {
     const encoded = await encodeCookie(
       {

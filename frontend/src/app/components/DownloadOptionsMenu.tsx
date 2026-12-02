@@ -4,7 +4,10 @@ import { useMemo, useState } from "react";
 import type { DatasetFile } from "@/app/actions/datasets";
 import DropdownButton from "@/app/components/DropdownButton";
 import { NoticeModal } from "./NoticeModal";
-import { MAX_TAR_SELECTION } from "@/app/lib/constants";
+import {
+  requestTarSelectionUrl,
+  startBrowserDownload,
+} from "./tarSelectionDownload";
 import {
   canExportChecksums,
   createChecksumFileContent,
@@ -28,6 +31,7 @@ export function DownloadOptionsMenu({
   canDownload?: boolean;
 }) {
   const [notice, setNotice] = useState<{ message: string } | null>(null);
+  const [preparingTar, setPreparingTar] = useState(false);
 
   const selectedFiles = useMemo(
     () => files.filter((file) => selectedFileIds.has(file.fileId)),
@@ -40,7 +44,6 @@ export function DownloadOptionsMenu({
     "currentDownload" in fsaDownload ? fsaDownload.currentDownload : null;
 
   const selectedCount = selectedFiles.length;
-  const tooManyForTar = selectedCount > MAX_TAR_SELECTION;
 
   const downloadItem = supportsFileSystemAccess
     ? {
@@ -55,14 +58,16 @@ export function DownloadOptionsMenu({
         disabledReason: !canDownload ? MISSING_KEY_REASON : undefined,
       }
     : {
-        label: "Download selected as TAR",
-        onClick: () => startTarDownload(datasetId, selectedFileIds),
-        disabled: !canDownload || selectedCount === 0 || tooManyForTar,
-        disabledReason: !canDownload
-          ? MISSING_KEY_REASON
-          : tooManyForTar
-            ? `Selection exceeds the ${MAX_TAR_SELECTION}-file cap.`
-            : undefined,
+        label: preparingTar
+          ? "Preparing TAR download…"
+          : "Download selected as TAR",
+        onClick: () =>
+          startTarDownload(
+            datasetId,
+            selectedFiles.map((f) => f.fileId),
+          ),
+        disabled: !canDownload || selectedCount === 0 || preparingTar,
+        disabledReason: !canDownload ? MISSING_KEY_REASON : undefined,
       };
 
   function handleChecksumExport(checksumType: string) {
@@ -79,13 +84,23 @@ export function DownloadOptionsMenu({
     }
   }
 
-  function startTarDownload(datasetId: string, selectedFileIds: Set<string>) {
-    const link = document.createElement("a");
-    link.href =
-      `/api/datasets/${encodeURIComponent(datasetId)}/download.tar` +
-      `?fileIds=${Array.from(selectedFileIds).map(encodeURIComponent).join(",")}`;
-    link.download = "";
-    link.click();
+  // The selection is POSTed once in exchange for a short signed download URL,
+  // so it can be arbitrarily large; the download itself stays a native GET.
+  async function startTarDownload(datasetId: string, fileIds: string[]) {
+    setPreparingTar(true);
+    try {
+      const url = await requestTarSelectionUrl(datasetId, fileIds);
+      startBrowserDownload(url);
+    } catch (error) {
+      setNotice({
+        message:
+          error instanceof Error
+            ? error.message
+            : "Could not prepare the TAR download.",
+      });
+    } finally {
+      setPreparingTar(false);
+    }
   }
 
   return (

@@ -161,4 +161,5 @@ through calls to the host gateway, e.g. fetching a token array from
 | `/api/auth/*` | API | Public | Managed by NextAuth. |
 | `/api/files/[fileId]` | API | Protected | 307 → `/userinfo`. |
 | `/api/datasets/[datasetId]/download.tar` | API | Protected | 307 → `/userinfo`. |
+| `/api/datasets/[datasetId]/download-selection` | API (POST) | Protected | 401 JSON. Same-origin JSON only; returns a signed `download.tar?selection=` URL. |
 | `/color-theme` | Page | Dev-only | 404 in production. |

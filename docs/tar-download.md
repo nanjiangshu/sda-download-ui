@@ -53,9 +53,14 @@ This is a **server-side variant of Option B** in the decision document — zero-
 New route:
 
 ```
-GET  /api/datasets/{datasetId}/download.tar[?fileIds=<csv>]
-HEAD /api/datasets/{datasetId}/download.tar[?fileIds=<csv>]
+POST /api/datasets/{datasetId}/download-selection   body: {"fileIds": [...]}
+GET  /api/datasets/{datasetId}/download.tar[?selection=<token>]
+HEAD /api/datasets/{datasetId}/download.tar[?selection=<token>]
 ```
+
+Without `selection` the archive contains the whole dataset. A selection is
+never sent as fileIds in the URL (see §4.7); it is first exchanged for a
+signed selection token.
 
 Streams a **deterministic, store-only POSIX TAR (PAX/USTAR)** containing the dataset's `.c4gh` files at their original `filePath`s.
 
@@ -138,6 +143,63 @@ Entries sorted by `filePath` (byte-lexicographic). No directory entries. Fixed `
 ### 4.6 Resume protocol
 
 Standard HTTP — browser download managers and `curl -C -` already speak it. Ranges that land mid-header are refused and we fall through to a full 200.
+
+### 4.7 Selections of any size (selection tokens)
+
+Passing selected fileIds as `?fileIds=<csv>` capped selections at ~200
+files because common reverse proxies reject request lines above ~8 KB.
+Instead, selecting files is a two-step exchange that keeps the download
+itself a plain GET (so the browser download manager, pause/resume and
+`Range`/`If-Range` keep working):
+
+```mermaid
+sequenceDiagram
+    participant B as Browser
+    participant N as Next.js
+    participant S as SDA API
+    B->>N: POST .../download-selection {"fileIds": [...]} (same-origin JSON)
+    N->>S: list dataset files (user's token)
+    N-->>B: {"url": ".../download.tar?selection=<jwt>"}
+    B->>N: GET .../download.tar?selection=<jwt> (native download)
+    N->>N: verify token (sub, dataset, exp, file-list digest)
+    N->>S: HEAD/GET per selected file
+```
+
+**Token contents.** An HS256 JWT with `iss=sda-download-ui`,
+`sub=<OIDC subject>`, `aud=tar-selection:<datasetId>`, `iat`, `exp`
+(24 h), `n` (number of files in the dataset), `fl` (digest of the
+ordered file list) and `sel`: a deflate-compressed bitmap over the
+dataset's files in TAR order. No fileIds or paths are in the token.
+Contiguous selections compress to a few dozen bytes regardless of size
+(60 000 of 100 000 files: < 200 characters); the worst case, a random
+scatter, is about `N/4.4` characters of token for a dataset of `N`
+files, so only a random pick-and-choose over more than ~35 000 files
+would approach an 8 KB request line.
+
+**Signing key.** Derived from the NextAuth secret
+(`nextAuthSecretPath`) with HKDF-SHA256 and a dedicated info label, so
+no new secret has to be configured and the key cannot be confused with
+the session cookie encryption key. Rotating the NextAuth secret
+invalidates outstanding selection tokens (and sessions).
+
+**Protection of the POST.** Only same-origin requests are accepted:
+`Origin` must equal the origin of `nextAuthUrl` and `Sec-Fetch-Site`, if
+sent, must be `same-origin`. The body must be `application/json`, which
+a cross-site `<form>` cannot send and a cross-site `fetch` cannot send
+without a CORS preflight that the app never approves. The session cookie
+is `SameSite=Lax`. Bodies above 16 MiB are rejected (413).
+
+**Verification on GET.** The token must be validly signed, unexpired,
+for this dataset and for the signed-in user (`sub`), otherwise 400
+(invalid/expired) or 403 (other user). If the dataset's file list
+changed since the token was minted (`n`/`fl` mismatch) the GET fails
+with 409 rather than archiving a shifted selection.
+
+**Replay window.** The token is not a credential: it only names a
+selection. Using it still requires the same user's session cookie, and
+the backend still authorizes every file with that user's access token.
+The 24 h lifetime is therefore chosen to let browser-driven resume of
+long downloads work; the session lifetime is the effective bound.
 
 ---
 
@@ -250,7 +312,7 @@ Headers fetched on first emit, verified against the `HEAD` length, cached per en
 
 - **Pre-stream latency** is paid on every resume; HEAD-only build keeps it to single-digit seconds even for huge datasets. Manifest caching is a future option.
 - **Tab lifecycle:** pause/resume in the download manager works; closing the browser entirely is browser-specific. Power users use `curl -C -`.
-- **Selection cap:** 1000 fileIds per URL; whole-dataset URL has no cap.
+- **No selection cap:** selections travel as a compressed, signed token (§4.7), so neither selections nor whole datasets are capped. Pre-stream latency grows linearly with the number of files (32 concurrent probes).
 - **No intra-stream parallelism:** single serial stream by design.
 - **Resume identity:** changes to file set, ordering, content ETag, or `pemChecksum` invalidate resume (clean 200). Header byte drift does not.
 - **Header length stability** is the only load-bearing backend assumption; violation is detected and surfaced as 502.
@@ -286,7 +348,7 @@ The TAR route's sweet spot: a few hundred to a few thousand files, one resumable
 
 ## 8. UI integration
 
-Both entry points are plain `<a download>` anchors — no client-side download machinery.
+Both entry points end in a plain `<a download>` navigation — no client-side download machinery. The selection button first POSTs the selection to obtain the token URL (§4.7).
 
 ```mermaid
 flowchart LR
@@ -297,10 +359,10 @@ flowchart LR
         BS["Download selected as TAR"]
     end
     BD --> URL1["/api/datasets/&#123;id&#125;/download.tar"]
-    BS --> URL2["/api/datasets/&#123;id&#125;/download.tar?fileIds=…"]
+    BS -- "POST download-selection" --> URL2["/api/datasets/&#123;id&#125;/download.tar?selection=&lt;token&gt;"]
 ```
 
-Both buttons disabled with explanatory `title` when no public key is configured. Selection button disabled when 0 or >1000 selected.
+Both buttons disabled with explanatory `title` when no public key is configured. Selection button disabled when nothing is selected, and while the selection is being exchanged for a token.
 
 Docs/tooltips should mention browser pause/resume, `curl -C -` for power users, and the `sda-cli` path for huge unattended transfers.
 
