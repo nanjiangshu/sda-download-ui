@@ -162,3 +162,9 @@ through calls to the host gateway, e.g. fetching a token array from
 | `/api/files/[fileId]` | API | Protected | 307 → `/userinfo`. |
 | `/api/datasets/[datasetId]/download.tar` | API | Protected | 307 → `/userinfo`. |
 | `/color-theme` | Page | Dev-only | 404 in production. |
+## Releases and release notes
+
+Releases are created automatically from `main`. The GitHub release notes are
+grouped by PR label (Features, Bug Fixes, ...), so please label your PRs. See
+[docs/releasing.md](docs/releasing.md) for the label-to-category mapping and how
+to create the labels it uses.
