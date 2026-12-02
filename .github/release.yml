@@ -1,0 +1,59 @@
+# Grouping of the automatically generated release notes.
+#
+# Used by the "Create GitHub Release" step in
+# .github/workflows/build_and_release.yml (generate_release_notes: true) and by
+# the "Generate release notes" button in the GitHub UI.
+#
+# A PR is listed under the FIRST category whose labels match one of its labels,
+# so the order below matters (e.g. a PR labelled both `enhancement` and `bug`
+# ends up under Features). Labels marked "(missing)" do not exist in the
+# repository yet; create them with .github/scripts/create-release-labels.sh.
+# See docs/releasing.md.
+#
+# Docs: https://docs.github.com/en/repositories/releasing-projects-on-github/automatically-generated-release-notes
+
+changelog:
+  exclude:
+    labels:
+      - ignore-for-release # (missing)
+  categories:
+    - title: 💥 Breaking Changes
+      labels:
+        - breaking # (missing)
+    - title: 🔒 Security
+      labels:
+        - security
+    - title: 🚀 Features
+      labels:
+        - enhancement
+        - UX
+        - design
+    - title: 🐛 Bug Fixes
+      labels:
+        - bug
+    - title: ⚡ Performance Improvements
+      labels:
+        - performance # (missing)
+    - title: ♻️ Refactoring
+      labels:
+        - refactoring
+    - title: 📚 Documentation
+      labels:
+        - documentation
+    - title: 🧪 Tests
+      labels:
+        - tests # (missing)
+    # Dependabot labels its PRs `dependencies` plus the ecosystem
+    # (`javascript` for npm, `github_actions` for actions), so this category
+    # must come before "Build & CI" to keep action bumps grouped here.
+    - title: 📦 Dependency Updates
+      labels:
+        - dependencies
+    - title: 🏗️ Build & CI
+      labels:
+        - CI
+        - tooling
+        - github_actions
+    - title: 📝 Other Changes
+      labels:
+        - "*" # catch-all, unlabelled PRs still appear
