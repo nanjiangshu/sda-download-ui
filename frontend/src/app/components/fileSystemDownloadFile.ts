@@ -1,18 +1,35 @@
 // Download a single dataset file into a folder chosen with the File System Access API,
 // resuming a previous partial download when it is safe to do so.
+//
+// Persistence model (see fileSystemDownloadSegments.ts and docs/dataset_download.md):
+// a fresh download streams straight into the target file. When the flush policy
+// (fileSystemDownloadFlush.ts) decides to persist, the current writable is closed,
+// which commits its bytes, and the next bytes go to a new segment file. Segments are
+// appended to the target file once the whole file has been received. A flush thus
+// costs only the size of the last segment instead of a copy of the whole file.
 
 import type { DatasetFile } from "@/app/actions/datasets";
 import {
   type DownloadFileStatus,
   type DownloadMetadata,
 } from "@/app/components/fileSystemDownloadMetadata";
+import {
+  DEFAULT_DOWNLOAD_FLUSH_POLICY,
+  getDownloadFlushDelay,
+  shouldFlushDownloadSegment,
+  type DownloadFlushPolicy,
+  type DownloadFlushState,
+} from "@/app/components/fileSystemDownloadFlush";
+import {
+  appendDownloadSegments,
+  findDownloadSegments,
+  getSegmentFileName,
+  getSegmentsByteLength,
+  removeAllDownloadSegments,
+  removeDownloadSegments,
+  type DownloadSegment,
+} from "@/app/components/fileSystemDownloadSegments";
 import type { DownloadableFile } from "./FileSystemAccessBatchDownloadContext";
-
-// Define a checkpoint interval for saving download progress. Progressively increase it to mitigate
-// the fact that FSA API open/close and writing to crswap file is expensive. Cap the interval to
-// avoid losing too much progress in case of a crash.
-const FS_DOWNLOAD_STARTING_CHECKPOINT = 512 * 1024 * 1024; // 512 MiB
-const FS_DOWNLOAD_CHECKPOINT_INTERVAL_CAP = 4 * 1024 * 1024 * 1024; // 4 GiB
 
 export type SaveMetadata = () => Promise<void>;
 
@@ -28,6 +45,8 @@ export type DownloadFileCallbacks = {
   onBytesDownloaded?: (bytes: number) => void;
 };
 
+const FLUSH_TIMER_EXPIRED = Symbol("flush-timer-expired");
+
 // Download one dataset file and write it into the selected folder. This reuses the
 // existing single-file proxy endpoint: /api/files/:fileId?name=:filePath.
 export async function downloadFileToDirectory(
@@ -37,30 +56,33 @@ export async function downloadFileToDirectory(
   metadata: DownloadMetadata,
   saveMetadata: SaveMetadata,
   callbacks: DownloadFileCallbacks = {},
+  flushPolicy: DownloadFlushPolicy = DEFAULT_DOWNLOAD_FLUSH_POLICY,
 ): Promise<DownloadFileResult> {
   const url =
     `/api/files/${encodeURIComponent(file.fileId)}` +
     `?name=${encodeURIComponent(file.filePath)}`;
 
-  const fileHandle = await getFileHandleForDatasetPath(
-    rootDirectoryHandle,
-    file.filePath,
-  );
+  const { directoryHandle, fileName, fileHandle } =
+    await getFileHandleForDatasetPath(rootDirectoryHandle, file.filePath);
 
   // Read the existing file size to determine if we can resume a partial download or if we need to restart from scratch.
   const existingFile = await fileHandle.getFile();
-  const existingSize = existingFile.size;
+  let baseSize = existingFile.size;
 
   // Check if metadata matches the existing file so to avoid any upstream mismatch.
   const existingMetadata = metadata.files[file.fileId];
   const matchingMetadata =
     existingMetadata?.filePath === file.filePath ? existingMetadata : undefined;
+  const expectedTotalBytes =
+    typeof matchingMetadata?.totalBytes === "number"
+      ? matchingMetadata.totalBytes
+      : undefined;
 
   // Skip the download if the existing file is already complete and matches the expected size.
   if (
     matchingMetadata?.status === "complete" &&
-    typeof matchingMetadata.totalBytes === "number" &&
-    existingSize === matchingMetadata.totalBytes
+    expectedTotalBytes !== undefined &&
+    baseSize === expectedTotalBytes
   ) {
     callbacks.onBytesDownloaded?.(getEstimatedFileSize(file));
 
@@ -71,12 +93,59 @@ export async function downloadFileToDirectory(
     };
   }
 
-  // Detect if local files are unsafe to resume.
+  // Bytes flushed after the base file live in segment files.
+  let segments: DownloadSegment[] = [];
+
+  if (expectedTotalBytes !== undefined && baseSize === expectedTotalBytes) {
+    // The segments were already appended, but the run stopped before they were
+    // removed and the file was marked complete. Only clean up.
+    await removeAllDownloadSegments(directoryHandle, fileName);
+  } else if (matchingMetadata) {
+    segments = await findDownloadSegments(directoryHandle, fileName, baseSize);
+  }
+
+  const existingSize = baseSize + getSegmentsByteLength(segments);
+
+  // The run stopped after all bytes were received but before the segments were
+  // appended. Finish locally, nothing needs to be fetched.
   if (
-    matchingMetadata &&
-    typeof matchingMetadata.totalBytes === "number" &&
-    existingSize > matchingMetadata.totalBytes
+    segments.length > 0 &&
+    matchingMetadata?.etag &&
+    existingSize === expectedTotalBytes
   ) {
+    await appendDownloadSegments(
+      fileHandle,
+      directoryHandle,
+      baseSize,
+      segments,
+    );
+
+    const assembledFile = await fileHandle.getFile();
+    if (assembledFile.size !== expectedTotalBytes) {
+      throw new Error(
+        `Downloaded size mismatch for ${file.filePath}: expected ${expectedTotalBytes}, got ${assembledFile.size}.`,
+      );
+    }
+
+    await removeDownloadSegments(directoryHandle, segments);
+    updateDownloadFileMetadata(metadata, file, {
+      etag: matchingMetadata.etag,
+      totalBytes: expectedTotalBytes,
+      status: "complete",
+    });
+    await saveMetadata();
+
+    callbacks.onBytesDownloaded?.(getEstimatedFileSize(file));
+
+    return {
+      resumed: true,
+      skipped: false,
+      restarted: false,
+    };
+  }
+
+  // Detect if local files are unsafe to resume.
+  if (expectedTotalBytes !== undefined && existingSize > expectedTotalBytes) {
     throw new Error(
       `Existing local file is larger than expected for ${file.filePath}. Delete or move the local file before retrying.`,
     );
@@ -185,7 +254,6 @@ export async function downloadFileToDirectory(
       : responseEtag || undefined;
 
   let writeOffset = 0;
-  let keepExistingData = false;
   let totalBytes: number;
   let resumed = false;
 
@@ -216,7 +284,6 @@ export async function downloadFileToDirectory(
     }
 
     writeOffset = existingSize;
-    keepExistingData = true;
     totalBytes = parsedContentRange.total;
     resumed = existingSize > 0;
 
@@ -237,7 +304,6 @@ export async function downloadFileToDirectory(
     if (attemptedResume) {
       restarted = true;
       writeOffset = 0;
-      keepExistingData = false;
     }
   } else {
     throw new Error(
@@ -245,47 +311,127 @@ export async function downloadFileToDirectory(
     );
   }
 
-  // Update local metadata file before resuming the download. This ensures that if the download is interrupted,
-  // we can resume it later. The status is set to "partial" until the download completes successfully.
-  if (keepExistingData) {
+  if (writeOffset === 0) {
+    // Starting from byte zero: the target file is truncated when its first segment is
+    // committed, and segments of an earlier attempt must never be appended to it.
+    if (existingSize > 0 || matchingMetadata) {
+      await removeAllDownloadSegments(directoryHandle, fileName);
+    }
+    segments = [];
+    baseSize = 0;
+  } else {
+    // Update local metadata file before resuming the download. This ensures that if the download is interrupted,
+    // we can resume it later. The status is set to "partial" until the download completes successfully.
     await saveFileMetadata("partial");
   }
 
-  // When keepExistingData is false, createWritable overwrites the
-  // existing file. This is intentional for fresh downloads and stale resumes.
-  // When keepExistingData is true, we seek to writeOffset and append.
-  let writable = await fileHandle.createWritable({ keepExistingData });
-  const reader = response.body.getReader();
-
+  let partialMetadataSaved = writeOffset > 0;
+  // A download from byte zero writes its first segment straight into the target file,
+  // so a file that completes before the first flush needs no extra copy. All later
+  // bytes go to segment files.
+  let writeToTargetFile = writeOffset === 0;
+  let writable: FileSystemWritableFileStream | null = null;
+  let segmentStartOffset = writeOffset;
+  let segmentStartTime = Date.now();
   let nextWriteOffset = writeOffset;
-  let bytesSinceCheckpoint = 0;
-  let checkpointBudget = FS_DOWNLOAD_STARTING_CHECKPOINT;
 
-  // Every X bytes we close the file to commit bytes to disk and update metadata.
-  // Subsequent writes reopen with keepExistingData: true and seek to the next offset.
-  async function checkpointDownload() {
-    await writable.close();
-    await saveFileMetadata("partial");
+  const getFlushState = (): DownloadFlushState => ({
+    bytesSinceFlush: nextWriteOffset - segmentStartOffset,
+    msSinceFlush: Date.now() - segmentStartTime,
+    writtenBytes: nextWriteOffset,
+    totalBytes,
+  });
 
-    writable = await fileHandle.createWritable({
-      keepExistingData: true,
-    });
+  async function openSegment(): Promise<FileSystemWritableFileStream> {
+    segmentStartOffset = nextWriteOffset;
+    segmentStartTime = Date.now();
 
-    await writable.seek(nextWriteOffset);
-    bytesSinceCheckpoint = 0;
-  }
-
-  try {
-    if (nextWriteOffset > 0) {
-      await writable.seek(nextWriteOffset);
+    if (writeToTargetFile) {
+      // keepExistingData: false truncates the target file once this is closed. This is
+      // intentional for fresh downloads and stale resumes.
+      writable = await fileHandle.createWritable({ keepExistingData: false });
+    } else {
+      const segmentHandle = await directoryHandle.getFileHandle(
+        getSegmentFileName(fileName, segmentStartOffset),
+        { create: true },
+      );
+      writable = await segmentHandle.createWritable({
+        keepExistingData: false,
+      });
     }
 
+    return writable;
+  }
+
+  // Close the open segment, which commits its bytes to disk, and record it.
+  async function commitSegment() {
+    const current = writable;
+    if (!current) return;
+
+    writable = null;
+
+    try {
+      await current.close();
+    } catch (error) {
+      try {
+        await current.abort(error);
+      } catch {}
+      throw error;
+    }
+
+    if (writeToTargetFile) {
+      baseSize = nextWriteOffset;
+      writeToTargetFile = false;
+    } else {
+      segments.push({
+        name: getSegmentFileName(fileName, segmentStartOffset),
+        startOffset: segmentStartOffset,
+        size: nextWriteOffset - segmentStartOffset,
+      });
+    }
+  }
+
+  // Persist progress so far: commit the segment, then make sure the metadata records
+  // the partial file (after the commit, so that a crash in between leaves a file the
+  // old metadata does not vouch for, which is never resumed blindly).
+  async function flushSegment() {
+    await commitSegment();
+
+    if (!partialMetadataSaved) {
+      await saveFileMetadata("partial");
+      partialMetadataSaved = true;
+    }
+  }
+
+  const reader = response.body.getReader();
+
+  try {
+    let pendingRead = reader.read();
+
     for (;;) {
-      const { done, value } = await reader.read();
+      // While waiting for data, wake up when the time rule says the buffered bytes
+      // should be flushed, so that a stalled connection does not hold them hostage.
+      const delay = getDownloadFlushDelay(getFlushState(), flushPolicy);
+      const result =
+        delay === null
+          ? await pendingRead
+          : await raceWithTimer(pendingRead, delay);
+
+      if (result === FLUSH_TIMER_EXPIRED) {
+        if (shouldFlushDownloadSegment(getFlushState(), flushPolicy)) {
+          await flushSegment();
+        }
+        continue;
+      }
+
+      const { done, value } = result;
 
       if (done) break;
 
-      if (!value || value.byteLength === 0) continue;
+      if (!value || value.byteLength === 0) {
+        pendingRead = reader.read();
+        continue;
+      }
 
       const remainingBytes = totalBytes - nextWriteOffset;
 
@@ -300,44 +446,56 @@ export async function downloadFileToDirectory(
           ? value.subarray(0, remainingBytes)
           : value;
 
-      await writable.write(chunk);
+      const target = writable ?? (await openSegment());
+      await target.write(chunk);
 
       nextWriteOffset += chunk.byteLength;
-      bytesSinceCheckpoint += chunk.byteLength;
       callbacks.onBytesDownloaded?.(chunk.byteLength);
 
-      if (bytesSinceCheckpoint >= checkpointBudget) {
-        await checkpointDownload();
-        checkpointBudget = Math.min(
-          checkpointBudget * 2,
-          FS_DOWNLOAD_CHECKPOINT_INTERVAL_CAP,
-        );
+      if (shouldFlushDownloadSegment(getFlushState(), flushPolicy)) {
+        await flushSegment();
       }
+
+      pendingRead = reader.read();
     }
 
-    await writable.close();
+    // An empty file still has to truncate whatever the target file held before.
+    if (!writable && writeToTargetFile) {
+      await openSegment();
+    }
+
+    await commitSegment();
   } catch (error) {
     try {
       await reader.cancel();
     } catch {}
 
-    // In case the user hits Cancel, we close the file handle and update the metadata to reflect the partial download.
-    if (isAbortError(error)) {
-      try {
-        await writable.close();
-        await saveFileMetadata("partial");
-      } catch (closeError) {
-        try {
-          await writable.abort(closeError);
-        } catch {}
-      }
-    } else {
-      try {
-        await writable.abort(error);
-      } catch {}
-    }
+    // Whatever the reason (user cancel, network failure, ...), the bytes written so far
+    // are a valid prefix of the file: keep them so that the download can be resumed.
+    try {
+      await flushSegment();
+    } catch {}
 
     throw error;
+  }
+
+  if (nextWriteOffset !== totalBytes) {
+    if (!partialMetadataSaved) {
+      await saveFileMetadata("partial");
+    }
+
+    throw new Error(
+      `Downloaded size mismatch for ${file.filePath}: expected ${totalBytes}, got ${nextWriteOffset}.`,
+    );
+  }
+
+  if (segments.length > 0) {
+    await appendDownloadSegments(
+      fileHandle,
+      directoryHandle,
+      baseSize,
+      segments,
+    );
   }
 
   // Check the final file size and update local metadata.
@@ -351,6 +509,7 @@ export async function downloadFileToDirectory(
     );
   }
 
+  await removeDownloadSegments(directoryHandle, segments);
   await saveFileMetadata("complete");
 
   return {
@@ -360,13 +519,30 @@ export async function downloadFileToDirectory(
   };
 }
 
+function raceWithTimer<T>(
+  promise: Promise<T>,
+  ms: number,
+): Promise<T | typeof FLUSH_TIMER_EXPIRED> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+
+  const timeout = new Promise<typeof FLUSH_TIMER_EXPIRED>((resolve) => {
+    timer = setTimeout(() => resolve(FLUSH_TIMER_EXPIRED), ms);
+  });
+
+  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
+}
+
 // Resolve a dataset file path to a File System Access file handle.
 // filePath = "folder/subfolder/sample.cram.c4gh" becomes:
 // <chosen-folder>/folder/subfolder/sample.cram.c4gh
 async function getFileHandleForDatasetPath(
   rootDirectoryHandle: FileSystemDirectoryHandle,
   filePath: string,
-): Promise<FileSystemFileHandle> {
+): Promise<{
+  directoryHandle: FileSystemDirectoryHandle;
+  fileName: string;
+  fileHandle: FileSystemFileHandle;
+}> {
   const pathParts = filePath
     .split(/[\\/]+/)
     .map((part) => part.trim())
@@ -374,22 +550,21 @@ async function getFileHandleForDatasetPath(
     .filter((part) => part !== "." && part !== "..")
     .map(sanitizePathSegment);
 
-  const filename = pathParts.pop() || "download.c4gh";
+  const fileName = pathParts.pop() || "download.c4gh";
 
-  let currentDirectory = rootDirectoryHandle;
+  let directoryHandle = rootDirectoryHandle;
 
   for (const directoryName of pathParts) {
-    currentDirectory = await currentDirectory.getDirectoryHandle(
-      directoryName,
-      {
-        create: true,
-      },
-    );
+    directoryHandle = await directoryHandle.getDirectoryHandle(directoryName, {
+      create: true,
+    });
   }
 
-  return currentDirectory.getFileHandle(filename, {
+  const fileHandle = await directoryHandle.getFileHandle(fileName, {
     create: true,
   });
+
+  return { directoryHandle, fileName, fileHandle };
 }
 
 function parseContentLength(response: Response, filePath: string): number {
@@ -445,13 +620,6 @@ function updateDownloadFileMetadata(
     status: data.status,
     updatedAt: Date.now(),
   };
-}
-
-function isAbortError(error: unknown): boolean {
-  return (
-    (error instanceof DOMException && error.name === "AbortError") ||
-    (error instanceof Error && error.name === "AbortError")
-  );
 }
 
 export function getEstimatedFileSize(file: DownloadableFile): number {

@@ -86,6 +86,38 @@ export async function removeDownloadSegments(
   }
 }
 
+// Remove every segment that belongs to fileName, including stale ones that are not part
+// of the current chain (for example left behind by an earlier, abandoned download of
+// the same file). Used before restarting a file from byte zero so that old segments
+// can never be mistaken for new ones. Best effort, like removeDownloadSegments.
+export async function removeAllDownloadSegments(
+  directoryHandle: FileSystemDirectoryHandle,
+  fileName: string,
+) {
+  const prefix = getSegmentFileName(fileName, 0).slice(0, -1);
+  const names: string[] = [];
+
+  try {
+    const iterable = directoryHandle as FileSystemDirectoryHandle & {
+      keys(): AsyncIterable<string>;
+    };
+
+    for await (const name of iterable.keys()) {
+      if (name.startsWith(prefix) && /^\d+$/.test(name.slice(prefix.length))) {
+        names.push(name);
+      }
+    }
+  } catch {
+    return;
+  }
+
+  for (const name of names) {
+    try {
+      await directoryHandle.removeEntry(name);
+    } catch {}
+  }
+}
+
 // Append all segments, in order, to the base file. The base file is only replaced when
 // the writable is closed, so an interruption here leaves base and segments intact and
 // the download can still be resumed.

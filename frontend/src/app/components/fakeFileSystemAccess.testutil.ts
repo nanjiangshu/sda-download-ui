@@ -106,6 +106,9 @@ function createDirectoryHandle(dir: FakeDirectory): FileSystemDirectoryHandle {
       }
       return createDirectoryHandle(child);
     },
+    async *keys() {
+      yield* [...dir.files.keys(), ...dir.directories.keys()];
+    },
     async removeEntry(name: string) {
       if (!dir.files.delete(name) && !dir.directories.delete(name)) {
         throw notFound(name);

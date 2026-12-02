@@ -4,6 +4,7 @@ import {
   findDownloadSegments,
   getSegmentFileName,
   getSegmentsByteLength,
+  removeAllDownloadSegments,
   removeDownloadSegments,
 } from "./fileSystemDownloadSegments";
 import {
@@ -131,5 +132,23 @@ describe("removeDownloadSegments", () => {
     await removeDownloadSegments(dir.asHandle(), segments);
 
     expect(dir.files.size).toBe(0);
+  });
+});
+
+describe("removeAllDownloadSegments", () => {
+  test("removes every segment of the file, chained or not, and nothing else", async () => {
+    const dir = new FakeDirectory();
+    dir.put("f", "abc");
+    dir.put("other", "x");
+    dir.put(getSegmentFileName("f", 3), "def");
+    dir.put(getSegmentFileName("f", 999), "stale");
+    dir.put(getSegmentFileName("f2", 0), "keep");
+    dir.put(".f.sda-part-notanumber", "keep");
+
+    await removeAllDownloadSegments(dir.asHandle(), "f");
+
+    expect([...dir.files.keys()].sort()).toEqual(
+      [".f.sda-part-notanumber", ".f2.sda-part-0", "f", "other"].sort(),
+    );
   });
 });
