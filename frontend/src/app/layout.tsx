@@ -34,7 +34,13 @@ export default async function RootLayout({
             <FileSystemDownloadOverlays />
           </FileSystemAccessBatchDownloadProvider>
         </DownloadGuardProvider>
-        {expiresAtMs && <SessionExpiryWatcher expiresAt={expiresAtMs} />}
+        {expiresAtMs && (
+          <SessionExpiryWatcher
+            expiresAt={expiresAtMs}
+            // Only a flag reaches the client, never the refresh token itself.
+            refreshable={Boolean(jwt?.refreshToken)}
+          />
+        )}
       </body>
     </html>
   );

@@ -8,5 +8,7 @@
     "oidcRoot": "http://host.docker.internal:8800/oidc",
     "oidcExtraScopes": [],
     "oidcHttpTimeoutMs": 3500,
+    "oidcRefreshTokens": true,
+    "sessionMaxAgeSeconds": 43200,
     "allowHttp": true
 }

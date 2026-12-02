@@ -22,6 +22,17 @@ const Config = z.strictObject({
   oidcRoot: relaxedUrl,
   oidcExtraScopes: z.array(oidcScope).max(20).default([]),
   oidcHttpTimeoutMs: z.number().int().positive().max(60_000).optional(),
+  // Use the OIDC refresh token (when the provider issues one) to renew the
+  // access token before it expires. Unset means enabled.
+  oidcRefreshTokens: z.boolean().optional(),
+  // Absolute upper bound for a refreshable session, counted from sign-in.
+  // Unset means DEFAULT_SESSION_MAX_AGE_SECONDS (tokenRefresh.ts).
+  sessionMaxAgeSeconds: z
+    .number()
+    .int()
+    .positive()
+    .max(30 * 24 * 60 * 60)
+    .optional(),
   postLogoutRedirectUri: relaxedUrl.optional(),
   allowHttp: z.boolean().default(false),
 });

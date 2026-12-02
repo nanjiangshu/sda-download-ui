@@ -167,3 +167,40 @@ describe("getEndSessionEndpoint", () => {
     expect(fetchSpy).toHaveBeenCalledTimes(1);
   });
 });
+
+describe("getTokenEndpoint", () => {
+  beforeEach(async () => {
+    vi.clearAllMocks();
+    vi.resetModules();
+  });
+
+  test("returns the token endpoint advertised by discovery", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue({
+        ok: true,
+        json: async () => ({
+          ...discovery,
+          token_endpoint: `${testConfig.oidcRoot}/token`,
+        }),
+      }),
+    );
+    vi.mocked(jose.createRemoteJWKSet).mockReturnValue(vi.fn() as never);
+
+    const { getTokenEndpoint } = await import("./oidc");
+    await expect(getTokenEndpoint()).resolves.toBe(
+      `${testConfig.oidcRoot}/token`,
+    );
+  });
+
+  test("throws when discovery does not advertise a token endpoint", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue({ ok: true, json: async () => discovery }),
+    );
+    vi.mocked(jose.createRemoteJWKSet).mockReturnValue(vi.fn() as never);
+
+    const { getTokenEndpoint } = await import("./oidc");
+    await expect(getTokenEndpoint()).rejects.toThrow("token_endpoint");
+  });
+});

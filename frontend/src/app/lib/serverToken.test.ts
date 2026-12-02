@@ -7,14 +7,22 @@ import {
   updateServerToken,
   getSession,
   SessionInvalidError,
+  refreshRequestSession,
 } from "./serverToken";
 import { verifyAccessToken } from "./oidc";
+import { refreshSessionToken } from "./tokenRefresh";
 import * as jose from "jose";
 
 vi.mock("server-only", () => ({}));
 vi.mock("next/headers", () => ({ cookies: vi.fn() }));
 vi.mock("./oidc", () => ({
   verifyAccessToken: vi.fn(),
+}));
+// The refresh grant itself is covered in tokenRefresh.test.ts; here we only
+// check how serverToken reacts to its outcome.
+vi.mock("./tokenRefresh", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./tokenRefresh")>()),
+  refreshSessionToken: vi.fn(),
 }));
 
 const SECRET = "test-secret-test-secret-test-secret-test";
@@ -424,5 +432,182 @@ describe("getSession", () => {
       makeStore({ "next-auth.session-token": encoded }) as never,
     );
     await expect(getSession()).resolves.toBeNull();
+  });
+
+  it("returns null when a refreshable session's access token has lapsed", async () => {
+    // Cookie still valid (refresh token alive), access token not renewed.
+    const encoded = await encodeCookie(
+      { accessToken: "at", refreshToken: "rt", expiresAt: nowSec() - 10 },
+      3600,
+    );
+    vi.mocked(cookies).mockResolvedValue(
+      makeStore({ "next-auth.session-token": encoded }) as never,
+    );
+    await expect(getSession()).resolves.toBeNull();
+  });
+
+  it("returns null after a failed refresh", async () => {
+    const encoded = await encodeCookie(
+      { error: "RefreshAccessTokenError", expiresAt: nowSec() + 60 },
+      300,
+    );
+    vi.mocked(cookies).mockResolvedValue(
+      makeStore({ "next-auth.session-token": encoded }) as never,
+    );
+    await expect(getServerToken()).resolves.toBeNull();
+    await expect(getSession()).resolves.toBeNull();
+  });
+});
+
+describe("refresh during updateServerToken", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    configState.nextAuthUrl = "http://localhost:3002";
+    vi.mocked(verifyAccessToken).mockResolvedValue({} as never);
+  });
+
+  it("persists a refreshed (rotated) token together with the patch", async () => {
+    const encoded = await encodeCookie(
+      {
+        accessToken: "old-at",
+        refreshToken: "old-rt",
+        expiresAt: nowSec() + 10,
+        sessionExpiresAt: nowSec() + 3600,
+      },
+      3600,
+    );
+    const store = makeStore({ "next-auth.session-token": encoded });
+    vi.mocked(cookies).mockResolvedValue(store as never);
+    vi.mocked(refreshSessionToken).mockImplementation(async (t) => ({
+      ...t,
+      accessToken: "new-at",
+      refreshToken: "new-rt",
+      expiresAt: nowSec() + 300,
+    }));
+
+    await updateServerToken({ publicKey: { key: "k", pemChecksum: "cs" } });
+
+    expect(verifyAccessToken).toHaveBeenCalledWith("new-at");
+    const [, value, opts] = store.set.mock.calls[0];
+    const decoded = await decode({ token: value, secret: SECRET });
+    expect(decoded).toMatchObject({
+      accessToken: "new-at",
+      refreshToken: "new-rt",
+      publicKey: { key: "k", pemChecksum: "cs" },
+    });
+    // Lifetime follows the session bound, not the 5-minute access token.
+    expect(opts?.maxAge).toBeGreaterThan(3500);
+  });
+
+  it("clears the cookie and throws when the refresh failed", async () => {
+    const encoded = await encodeCookie(
+      { accessToken: "old-at", refreshToken: "rt", expiresAt: nowSec() + 10 },
+      3600,
+    );
+    const store = makeStore({ "next-auth.session-token": encoded });
+    vi.mocked(cookies).mockResolvedValue(store as never);
+    vi.mocked(refreshSessionToken).mockResolvedValue({
+      error: "RefreshAccessTokenError",
+      expiresAt: nowSec(),
+    });
+
+    await expect(
+      updateServerToken({ publicKey: { key: "k", pemChecksum: "cs" } }),
+    ).rejects.toBeInstanceOf(SessionInvalidError);
+    expect(store.set).toHaveBeenCalledWith(
+      "next-auth.session-token",
+      "",
+      expect.objectContaining({ maxAge: 0 }),
+    );
+  });
+});
+
+describe("refreshRequestSession", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    configState.nextAuthUrl = "http://localhost:3002";
+  });
+
+  const requestCookies = (jar: Record<string, string>) => ({
+    get: (name: string) => (name in jar ? { value: jar[name] } : undefined),
+  });
+
+  it("does nothing without a session cookie", async () => {
+    await expect(refreshRequestSession(requestCookies({}))).resolves.toBe(null);
+    expect(refreshSessionToken).not.toHaveBeenCalled();
+  });
+
+  it("does nothing while the access token is fresh", async () => {
+    const encoded = await encodeCookie(
+      { accessToken: "at", refreshToken: "rt", expiresAt: nowSec() + 3600 },
+      3600,
+    );
+    await expect(
+      refreshRequestSession(
+        requestCookies({ "next-auth.session-token": encoded }),
+      ),
+    ).resolves.toBeNull();
+    expect(refreshSessionToken).not.toHaveBeenCalled();
+  });
+
+  it("returns a re-encrypted cookie after a successful refresh", async () => {
+    const encoded = await encodeCookie(
+      {
+        accessToken: "old-at",
+        refreshToken: "rt",
+        expiresAt: nowSec() + 10,
+        sessionExpiresAt: nowSec() + 3600,
+      },
+      3600,
+    );
+    vi.mocked(refreshSessionToken).mockImplementation(async (t) => ({
+      ...t,
+      accessToken: "new-at",
+      expiresAt: nowSec() + 300,
+    }));
+
+    const update = await refreshRequestSession(
+      requestCookies({ "next-auth.session-token": encoded }),
+    );
+
+    expect(update?.name).toBe("next-auth.session-token");
+    expect(update?.maxAge).toBeGreaterThan(3500);
+    const decoded = await decode({ token: update!.value, secret: SECRET });
+    expect(decoded?.accessToken).toBe("new-at");
+  });
+
+  it("returns an expired cookie when the refresh failed", async () => {
+    const encoded = await encodeCookie(
+      { accessToken: "old-at", refreshToken: "rt", expiresAt: nowSec() + 10 },
+      3600,
+    );
+    vi.mocked(refreshSessionToken).mockResolvedValue({
+      error: "RefreshAccessTokenError",
+      expiresAt: nowSec(),
+    });
+
+    await expect(
+      refreshRequestSession(
+        requestCookies({ "next-auth.session-token": encoded }),
+      ),
+    ).resolves.toEqual({
+      name: "next-auth.session-token",
+      value: "",
+      maxAge: 0,
+    });
+  });
+
+  it("leaves the cookie alone after a transient failure", async () => {
+    const encoded = await encodeCookie(
+      { accessToken: "old-at", refreshToken: "rt", expiresAt: nowSec() + 10 },
+      3600,
+    );
+    vi.mocked(refreshSessionToken).mockImplementation(async (t) => t);
+
+    await expect(
+      refreshRequestSession(
+        requestCookies({ "next-auth.session-token": encoded }),
+      ),
+    ).resolves.toBeNull();
   });
 });

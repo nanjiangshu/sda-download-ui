@@ -8,6 +8,12 @@ import {
 import { Config, getConfig } from "./config";
 import fs from "fs";
 import { verifyAccessToken } from "./oidc";
+import {
+  DEFAULT_SESSION_MAX_AGE_SECONDS,
+  refreshExpiryFrom,
+  refreshSessionToken,
+  sessionCookieExpiresAt,
+} from "./tokenRefresh";
 
 type Profile = {
   sub: string;
@@ -100,15 +106,15 @@ export async function getAuthOptions(): Promise<NextAuthOptions> {
     session: { strategy: "jwt" },
     pages: { signIn: "/login" },
     jwt: {
-      // Bind the JWT's `exp` claim to the OAuth access token's `expiresAt`
-      // so NextAuth's own expiry check aligns with the access token's TTL.
-      // Called on sign-in and on every session read.
+      // Bind the JWT's `exp` claim to the session lifetime: the access
+      // token's `expiresAt` for plain sessions, or the refresh token /
+      // sessionMaxAgeSeconds bound for refreshable ones (see
+      // sessionCookieExpiresAt). Called on sign-in and on every session read.
       encode: async ({ token, secret, maxAge }) => {
         const now = Math.floor(Date.now() / 1000);
+        const expiresAt = token ? sessionCookieExpiresAt(token) : undefined;
         const derivedMaxAge =
-          typeof token?.expiresAt === "number"
-            ? Math.max(token.expiresAt - now, 0)
-            : maxAge;
+          typeof expiresAt === "number" ? Math.max(expiresAt - now, 0) : maxAge;
         return defaultEncode({
           token: token ?? {},
           secret,
@@ -136,8 +142,32 @@ export const extractJWT: NonNullable<
     token.accessToken = account.access_token;
     token.expiresAt = account.expires_at; // seconds since epoch, per OAuth spec
     token.publicKey = null;
+
+    // Keep the refresh token (server-side, encrypted) when the IdP issued
+    // one. Depending on the IdP this needs `offline_access` in
+    // oidcExtraScopes.
+    const config = await getConfig();
+    if (
+      config.oidcRefreshTokens !== false &&
+      typeof account.refresh_token === "string" &&
+      account.refresh_token
+    ) {
+      const now = Math.floor(Date.now() / 1000);
+      token.refreshToken = account.refresh_token;
+      token.refreshExpiresAt = refreshExpiryFrom(
+        account as Record<string, unknown>,
+        account.refresh_token,
+        now,
+      );
+      token.sessionExpiresAt =
+        now + (config.sessionMaxAgeSeconds ?? DEFAULT_SESSION_MAX_AGE_SECONDS);
+    }
+    return token;
   }
-  return token;
+
+  // Every later session read (e.g. GET /api/auth/session from
+  // SessionExpiryWatcher) renews the access token shortly before it expires.
+  return refreshSessionToken(token);
 };
 
 export const extractSession: NonNullable<
@@ -152,6 +182,7 @@ export const extractSession: NonNullable<
       ? { expires: new Date(token.expiresAt * 1000).toISOString() }
       : {}),
     pemChecksum: token?.publicKey?.pemChecksum ?? null,
+    ...(token?.error ? { error: token.error } : {}),
   };
 };
 
