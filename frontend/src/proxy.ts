@@ -1,6 +1,29 @@
 import { NextRequest, NextResponse } from "next/server";
+import {
+  refreshRequestSession,
+  sessionCookieOptions,
+} from "@/app/lib/serverToken";
 
-export function proxy(request: NextRequest) {
+export async function proxy(request: NextRequest) {
+  // Renew a nearly expired access token before the page renders, so Server
+  // Components (which cannot set cookies) see a fresh token. The updated
+  // cookie is put on the forwarded request and on the response.
+  let sessionUpdate: Awaited<ReturnType<typeof refreshRequestSession>> = null;
+  try {
+    sessionUpdate = await refreshRequestSession(request.cookies);
+  } catch {
+    // Never block rendering on a refresh problem; the page falls back to
+    // the existing session handling.
+  }
+  if (sessionUpdate) {
+    // Mutates request.headers, so do this before copying them below.
+    if (sessionUpdate.maxAge > 0) {
+      request.cookies.set(sessionUpdate.name, sessionUpdate.value);
+    } else {
+      request.cookies.delete(sessionUpdate.name);
+    }
+  }
+
   const nonce = Buffer.from(crypto.randomUUID()).toString("base64");
 
   // Detect whether this request came in over HTTPS and set the CSP below accordingly.
@@ -48,6 +71,13 @@ export function proxy(request: NextRequest) {
 
   const response = NextResponse.next({ request: { headers: requestHeaders } });
   response.headers.set("Content-Security-Policy", csp);
+  if (sessionUpdate) {
+    response.cookies.set(
+      sessionUpdate.name,
+      sessionUpdate.value,
+      sessionCookieOptions(sessionUpdate.name, sessionUpdate.maxAge),
+    );
+  }
   return response;
 }
 

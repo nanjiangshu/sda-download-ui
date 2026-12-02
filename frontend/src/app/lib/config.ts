@@ -26,7 +26,7 @@ const Config = z.strictObject({
   // access token before it expires. Unset means enabled.
   oidcRefreshTokens: z.boolean().optional(),
   // Absolute upper bound for a refreshable session, counted from sign-in.
-  // Unset means DEFAULT_SESSION_MAX_AGE_SECONDS.
+  // Unset means DEFAULT_SESSION_MAX_AGE_SECONDS (tokenRefresh.ts).
   sessionMaxAgeSeconds: z
     .number()
     .int()
@@ -38,8 +38,6 @@ const Config = z.strictObject({
 });
 
 export type Config = z.infer<typeof Config>;
-
-export const DEFAULT_SESSION_MAX_AGE_SECONDS = 12 * 60 * 60; // 12 hours
 
 export function parseConfig(data: string): Config {
   const obj = JSON.parse(data);

@@ -11,6 +11,10 @@ import { getTokenEndpoint, verifyAccessToken } from "./oidc";
 // watcher fires a little later than this (see SessionExpiryWatcher).
 export const REFRESH_SKEW_SECONDS = 60;
 
+// Default absolute lifetime of a refreshable session (config
+// `sessionMaxAgeSeconds`), counted from sign-in.
+export const DEFAULT_SESSION_MAX_AGE_SECONDS = 12 * 60 * 60; // 12 hours
+
 // How long a successful refresh result is reused for other requests that
 // still carry the old refresh token (parallel requests, several tabs). With
 // rotating refresh tokens the old one is single-use, so without this the
