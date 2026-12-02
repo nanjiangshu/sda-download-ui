@@ -9,7 +9,9 @@ import { ItemSelector, useItemsPerPage } from "./ItemsPerPage";
 import { Table } from "./Table";
 import DatasetCard from "./DatasetCard";
 import DatasetSize from "./DatasetSize";
+import AccessExpiryBadge from "./AccessExpiryBadge";
 import { formatDatasetDate, formatFileCount } from "../lib/datasetFormat";
+import { hasAccessExpiry } from "../lib/datasetAccessExpiry";
 
 type ViewMode = "card" | "table";
 
@@ -21,17 +23,24 @@ const viewOptions: { mode: ViewMode; icon: string; label: string }[] = [
 type DatasetsListProps = {
   datasets: DatasetMetadata[];
   defaultItemsPerPage?: number;
+  defaultViewMode?: ViewMode;
 };
 
 export default function DatasetsList({
   datasets,
   defaultItemsPerPage = 15,
+  defaultViewMode = "card",
 }: DatasetsListProps) {
   const { itemsPerPage, setItemsPerPage, itemsPerPageOptions } =
     useItemsPerPage(defaultItemsPerPage);
   const [currentPage, setCurrentPage] = useState(1);
   const [searchTerm, setSearchTerm] = useState("");
-  const [viewMode, setViewMode] = useState<ViewMode>("card");
+  const [viewMode, setViewMode] = useState<ViewMode>(defaultViewMode);
+  // Captured once per mount so render stays pure; only used for the
+  // day-granularity "expires soon" flag.
+  const [now] = useState(() => Date.now());
+  // The expiry column only appears once sda-download returns the field.
+  const showAccessExpiry = useMemo(() => hasAccessExpiry(datasets), [datasets]);
 
   const filteredDatasets = useMemo(() => {
     const normalizedSearchTerm = searchTerm.trim().toLowerCase();
@@ -42,11 +51,15 @@ export default function DatasetsList({
 
     return datasets.filter((dataset) => {
       const formattedDate = formatDatasetDate(dataset.date);
+      const formattedExpiry = dataset.accessExpiresAt
+        ? formatDatasetDate(dataset.accessExpiresAt)
+        : "";
 
       const searchableMetadata = [
         dataset.datasetId,
         dataset.date,
         formattedDate,
+        formattedExpiry,
         dataset.files,
         dataset.size,
       ]
@@ -72,6 +85,11 @@ export default function DatasetsList({
         date: formatDatasetDate(dataset.date),
         files: formatFileCount(dataset.files),
         size: <DatasetSize size={dataset.size} />,
+        accessExpires: dataset.accessExpiresAt ? (
+          <AccessExpiryBadge expiresAt={dataset.accessExpiresAt} now={now} />
+        ) : (
+          "-"
+        ),
         action: (
           <Link
             className="btn btn-secondary btn-sm"
@@ -81,7 +99,7 @@ export default function DatasetsList({
           </Link>
         ),
       })),
-    [currentDatasets],
+    [currentDatasets, now],
   );
 
   function handleSearchChange(event: React.ChangeEvent<HTMLInputElement>) {
@@ -163,19 +181,27 @@ export default function DatasetsList({
         <div className="col-12">
           <Table
             data={tableRows}
-            columns={["datasetId", "date", "files", "size", "action"]}
+            columns={[
+              "datasetId",
+              "date",
+              "files",
+              "size",
+              ...(showAccessExpiry ? (["accessExpires"] as const) : []),
+              "action",
+            ]}
             headers={{
               datasetId: "Dataset ID",
               date: "Created",
               files: "Number of files",
               size: "Dataset size",
+              accessExpires: "Access expires",
               action: " ",
             }}
           />
         </div>
       ) : (
         currentDatasets.map((dataset) => (
-          <DatasetCard key={dataset.datasetId} dataset={dataset} />
+          <DatasetCard key={dataset.datasetId} dataset={dataset} now={now} />
         ))
       )}
       {totalPages > 1 && (

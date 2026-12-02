@@ -155,3 +155,46 @@ describe("datasets API functions", () => {
     await expect(call()).rejects.toThrow(expectedMessage);
   });
 });
+
+describe("fetchDatasetMetadata access expiry", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  const baseMetadata = {
+    datasetId: "ds1",
+    date: "2026-04-23T10:00:00Z",
+    files: 10,
+    size: 1024,
+  };
+
+  test("keeps a valid accessExpiresAt from the backend", async () => {
+    const mockData = {
+      ...baseMetadata,
+      accessExpiresAt: "2027-01-31T23:59:59Z",
+    };
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(jsonResponse(mockData));
+
+    await expect(fetchDatasetMetadata("my-token", "ds1")).resolves.toEqual(
+      mockData,
+    );
+  });
+
+  test.each([
+    { name: "a non-date string", accessExpiresAt: "next tuesday" },
+    { name: "a unix timestamp", accessExpiresAt: 1798761599 },
+    { name: "null", accessExpiresAt: null },
+  ])(
+    "drops an invalid accessExpiresAt ($name) instead of failing",
+    async ({ accessExpiresAt }) => {
+      vi.spyOn(globalThis, "fetch").mockResolvedValue(
+        jsonResponse({ ...baseMetadata, accessExpiresAt }),
+      );
+
+      const result = await fetchDatasetMetadata("my-token", "ds1");
+
+      expect(result).toEqual(baseMetadata);
+      expect(result).not.toHaveProperty("accessExpiresAt");
+    },
+  );
+});
