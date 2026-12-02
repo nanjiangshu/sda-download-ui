@@ -5,8 +5,12 @@ import {
   extractProfile,
   LsaaiOidcProvider,
   getAuthOptions,
+  isAcrAccepted,
+  requireAcr,
+  ACR_NOT_ACCEPTED_ERROR,
 } from "./auth";
 import { Account, User } from "next-auth";
+import type { OAuthConfig } from "next-auth/providers/index";
 import { decode as defaultDecode, JWT } from "next-auth/jwt";
 import * as fs from "fs";
 import { testConfig } from "@/test/testConfig";
@@ -39,6 +43,8 @@ vi.mock(import("@/app/lib/config"), () => {
 vi.mock("./oidc", () => ({
   verifyAccessToken: vi.fn(),
 }));
+
+const MFA = "https://refeds.org/profile/mfa";
 
 describe("auth oidc", () => {
   beforeEach(() => {
@@ -92,6 +98,74 @@ describe("auth oidc", () => {
     expect(result).toMatchObject({
       authorization: { params: { scope: "openid ga4gh_passport_v1" } },
     });
+  });
+
+  test("LsaaiOidcProvider sends no acr_values by default", () => {
+    const result = LsaaiOidcProvider("http://root", []) as OAuthConfig<never>;
+    const auth = result.authorization as { params: Record<string, unknown> };
+    expect(auth.params).not.toHaveProperty("acr_values");
+  });
+
+  test("LsaaiOidcProvider requests the configured acr values", () => {
+    const result = LsaaiOidcProvider("http://root", [], undefined, [
+      MFA,
+      "https://example.org/loa3",
+    ]);
+    expect(result).toMatchObject({
+      authorization: {
+        params: {
+          scope: "openid",
+          prompt: "login",
+          acr_values: `${MFA} https://example.org/loa3`,
+        },
+      },
+    });
+  });
+
+  test("isAcrAccepted accepts anything when nothing is required", () => {
+    expect(isAcrAccepted(undefined, [])).toBe(true);
+    expect(isAcrAccepted("whatever", [])).toBe(true);
+  });
+
+  test("isAcrAccepted requires one of the configured values", () => {
+    expect(isAcrAccepted(MFA, [MFA])).toBe(true);
+    expect(isAcrAccepted(MFA, ["https://example.org/loa3", MFA])).toBe(true);
+    expect(isAcrAccepted("https://example.org/loa3", [MFA])).toBe(false);
+    expect(isAcrAccepted(undefined, [MFA])).toBe(false);
+    expect(isAcrAccepted("", [MFA])).toBe(false);
+    expect(isAcrAccepted([MFA], [MFA])).toBe(false);
+  });
+
+  const signInInput = (profile?: Record<string, unknown>) => ({
+    user: {} as User,
+    account: null,
+    profile: profile as never,
+  });
+
+  test("requireAcr allows sign-in when no acr is required", async () => {
+    const signIn = requireAcr([]);
+    expect(await signIn(signInInput({ sub: "u1" }))).toBe(true);
+  });
+
+  test("requireAcr allows sign-in when the ID token acr matches", async () => {
+    const signIn = requireAcr([MFA]);
+    expect(await signIn(signInInput({ sub: "u1", acr: MFA }))).toBe(true);
+  });
+
+  test("requireAcr redirects to the login page when MFA was not used", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const signIn = requireAcr([MFA]);
+    const expected = `/login?error=${ACR_NOT_ACCEPTED_ERROR}`;
+    expect(
+      await signIn(
+        signInInput({
+          sub: "u1",
+          acr: "urn:oasis:names:tc:SAML:2.0:ac:classes:PasswordProtectedTransport",
+        }),
+      ),
+    ).toBe(expected);
+    expect(await signIn(signInInput({ sub: "u1" }))).toBe(expected);
+    expect(await signIn(signInInput())).toBe(expected);
   });
 
   test("extractJWT verifies the access token and copies fields", async () => {
@@ -246,5 +320,26 @@ describe("auth oidc", () => {
     const call = encodeSpy.mock.calls.at(-1)![0];
     expect(call.maxAge).toBeGreaterThan(500);
     expect(call.maxAge).toBeLessThanOrEqual(600);
+  });
+
+  test("get auth options wires the configured acr values", async () => {
+    vi.doMock("@/app/lib/config", () => ({
+      getConfig: async () => ({ ...testConfig, oidcAcrValues: [MFA] }),
+    }));
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    vi.spyOn(fs, "readFileSync").mockImplementation((path) => String(path));
+    const { getAuthOptions: getAuthOptionsWithAcr } = await import("./auth");
+
+    const options = await getAuthOptionsWithAcr();
+    expect(options.providers[0]).toMatchObject({
+      authorization: { params: { acr_values: MFA } },
+    });
+    const signIn = options.callbacks!.signIn!;
+    expect(await signIn(signInInput({ sub: "u1", acr: MFA }))).toBe(true);
+    expect(await signIn(signInInput({ sub: "u1" }))).toBe(
+      `/login?error=${ACR_NOT_ACCEPTED_ERROR}`,
+    );
+
+    vi.doUnmock("@/app/lib/config");
   });
 });
