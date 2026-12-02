@@ -32,7 +32,8 @@
       "level": 3,
       "heading": "Explore a dataset",
       "paragraphs": [
-        "From the list of datasets you can navigate to a specific dataset to see the files it contains. Currently, there is now way to show the inner folder structure of a dataset but you can see the path for each file. You can filter and search for certain files or file paths and see each file's checksum. If you want to download anything you first have to upload a public key."
+        "From the list of datasets you can navigate to a specific dataset to see the files it contains. Currently, there is now way to show the inner folder structure of a dataset but you can see the path for each file. You can filter and search for certain files or file paths and see each file's checksum. If you want to download anything you first have to upload a public key.",
+        "Long file paths are shortened in the table. When all files in a dataset share the same leading folder, that folder is shown once above the table and left out of each row, so the part of the path that differs is easier to see; turn off \"Hide common path prefix\" to show it in every row again. Turn on \"Show full paths\" to see each complete path without hovering over it. The tooltip shown when hovering over a path and the copy button next to it always use the full path."
       ]
     },
     {

@@ -148,6 +148,21 @@ main {
   cursor: help;
 }
 
+// Expanded Path column in the dataset files table: show the whole path and
+// wrap it. Break opportunities are added after each "/" with <wbr>, so the
+// path wraps at directory boundaries; break-word only kicks in for a single
+// segment that is still too long.
+.file-path-wrap {
+  display: inline;
+  white-space: normal;
+  overflow-wrap: break-word;
+  cursor: help;
+}
+
+.file-path-prefix {
+  overflow-wrap: anywhere;
+}
+
 .help-page-wrapper {
   max-width: 65ch;
   line-height: 1.6;

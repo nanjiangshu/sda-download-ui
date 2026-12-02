@@ -11,6 +11,7 @@ type TableProps<T extends RowData> = {
   getRowId?: (row: T) => string;
   selectedIds?: Set<string>;
   onToggleRow?: (id: string) => void;
+  id?: string;
 };
 
 export function Table<T extends RowData>({
@@ -20,6 +21,7 @@ export function Table<T extends RowData>({
   getRowId,
   selectedIds,
   onToggleRow,
+  id,
 }: TableProps<T>) {
   const tableColumns =
     columns ?? (data.length > 0 ? (Object.keys(data[0]) as (keyof T)[]) : []);
@@ -46,7 +48,7 @@ export function Table<T extends RowData>({
 
   return (
     <div className="table-responsive">
-      <table className="table">
+      <table id={id} className="table">
         <thead>
           <tr>
             {isSelectable && <th scope="col">Select</th>}
