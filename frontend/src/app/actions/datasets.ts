@@ -1,6 +1,7 @@
 "use server";
 
 import { getConfig } from "../lib/config";
+import { withAccessExpiry } from "../lib/datasetAccessExpiry";
 
 type NextPageToken = {
   nextPageToken: string | null;
@@ -15,6 +16,12 @@ export type DatasetMetadata = {
   date: string;
   files: number;
   size: number;
+  /**
+   * When the caller's access grant to this dataset expires (RFC 3339).
+   * Optional and forward-compatible: sda-download does not return it yet
+   * (see NBISweden/sda-download-ui#184), and the UI hides it when absent.
+   */
+  accessExpiresAt?: string;
 };
 
 export type Checksum = {
@@ -75,7 +82,10 @@ export async function fetchDatasetMetadata(
     throw new Error(`Failed to fetch dataset metadata: ${response.status}`);
   }
 
-  return response.json();
+  const data: Omit<DatasetMetadata, "accessExpiresAt"> & {
+    accessExpiresAt?: unknown;
+  } = await response.json();
+  return withAccessExpiry(data);
 }
 
 export async function fetchDatasetFiles(
