@@ -1,5 +1,6 @@
 import Alert from "@/app/components/Alert";
 import { LsaaiSignInButton } from "@/app/components/LsaaiSignInButton";
+import { ACR_NOT_ACCEPTED_ERROR } from "@/app/lib/constants";
 
 // Error types NextAuth passes to a custom sign-in page as ?error=, from its
 // SignInErrorTypes union. Email and credentials provider errors are omitted:
@@ -16,6 +17,10 @@ const SIGN_IN_ERRORS: Record<string, string> = {
   OAuthAccountNotLinked:
     "To confirm your identity, sign in with the same account you used originally.",
   SessionRequired: "Please sign in to access this page.",
+  // Not a NextAuth error: set by our signIn callback when the login was not
+  // made in one of the required authentication contexts (oidcAcrValues).
+  [ACR_NOT_ACCEPTED_ERROR]:
+    "This service requires sign-in with multi-factor authentication (MFA). Please set up MFA for your LS Login account and sign in again.",
 };
 
 interface LoginPageProps {

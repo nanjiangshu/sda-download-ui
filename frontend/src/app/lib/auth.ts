@@ -8,15 +8,12 @@ import {
 import { Config, getConfig } from "./config";
 import fs from "fs";
 import { verifyAccessToken } from "./oidc";
+import { ACR_NOT_ACCEPTED_ERROR } from "./constants";
 
 type Profile = {
   sub: string;
   acr?: string;
 };
-
-// Error code the sign-in page maps to a message telling the user that a
-// stronger authentication method (MFA) is required.
-export const ACR_NOT_ACCEPTED_ERROR = "AcrNotAccepted";
 
 export function LsaaiOidcProvider(
   root: string,

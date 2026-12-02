@@ -7,8 +7,8 @@ import {
   getAuthOptions,
   isAcrAccepted,
   requireAcr,
-  ACR_NOT_ACCEPTED_ERROR,
 } from "./auth";
+import { ACR_NOT_ACCEPTED_ERROR } from "./constants";
 import { Account, User } from "next-auth";
 import type { OAuthConfig } from "next-auth/providers/index";
 import { decode as defaultDecode, JWT } from "next-auth/jwt";
