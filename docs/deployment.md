@@ -34,7 +34,37 @@ The options available in the config file can be described as follows:
 | `sdaBaseUrl` | HTTP url | The base url to the SDA Download API. |
 | `nextAuthUrl` | HTTP url | The url to use for authentication in the app. |
 | `oidcRoot` | HTTP url | Url to the OIDC provider. |
+| `oidcAcrValues` | Array of strings | (Optional) Default is `[]`. Authentication context class references the login must be made with. Set to `["https://refeds.org/profile/mfa"]` to require multi-factor authentication with LS Login. The values are sent as `acr_values` in the authorization request and the `acr` claim of the returned ID token must be one of them, otherwise no session is created. See [Multi-factor authentication](#multi-factor-authentication). |
 | `allowHttp` | boolean | (Optional) Default is `false`. Recommendation for development setup is `true` and in production this option should be `false` or unset. |
+
+### Multi-factor authentication
+
+LS Login lets users protect their account with a second factor, such as a
+code generating app, following the
+[REFEDS MFA profile](https://refeds.org/profile/mfa).
+
+By default (`oidcAcrValues` unset or `[]`) the app neither requests nor
+checks MFA, which is the behaviour of earlier releases. LS Login may still
+ask a user for their second factor, depending on that user's own MFA
+settings in LS Login, and such a login works as any other.
+
+To *require* MFA for everyone, set:
+
+```json
+"oidcAcrValues": ["https://refeds.org/profile/mfa"]
+```
+
+The value is sent as the `acr_values` parameter of the authorization request,
+asking LS Login to authenticate the user with a second factor, and the `acr`
+claim of the ID token LS Login returns is checked against it. Both steps are
+needed: `acr_values` is only a request and a provider may still authenticate
+the user in a weaker context. A login whose `acr` is missing or not one of
+the configured values gets no session; the user is sent back to the sign-in
+page with a message saying that MFA is required. The rejected `acr` is
+logged as a warning.
+
+The option mirrors `OIDC_ACRVALUES` (`global.oidc.acrValues` in the Helm
+chart) of `sda-auth`, so the same value can be used for both services.
 
 ### Customizing the help page
 
