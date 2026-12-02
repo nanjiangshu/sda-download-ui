@@ -8,15 +8,18 @@ import {
 import { Config, getConfig } from "./config";
 import fs from "fs";
 import { verifyAccessToken } from "./oidc";
+import { ACR_NOT_ACCEPTED_ERROR } from "./constants";
 
 type Profile = {
   sub: string;
+  acr?: string;
 };
 
 export function LsaaiOidcProvider(
   root: string,
   extraScopes: string[],
   p?: Partial<OAuthConfig<Profile>>,
+  acrValues: string[] = [],
 ): Provider {
   const scopes = Array.from(new Set(["openid", ...extraScopes]));
 
@@ -29,6 +32,10 @@ export function LsaaiOidcProvider(
       params: {
         scope: scopes.join(" "),
         prompt: "login",
+        // Ask the provider to authenticate the user in one of these
+        // contexts, e.g. with a second factor. This is only a request, the
+        // returned acr is checked in the signIn callback.
+        ...(acrValues.length > 0 && { acr_values: acrValues.join(" ") }),
       },
     },
     idToken: true,
@@ -89,13 +96,18 @@ export async function getAuthOptions(): Promise<NextAuthOptions> {
   return {
     secret: nextAuthSecret,
     providers: [
-      LsaaiOidcProvider(root, config.oidcExtraScopes, {
-        clientId: clientId,
-        clientSecret: clientSecret,
-        ...(config.oidcHttpTimeoutMs !== undefined && {
-          httpOptions: { timeout: config.oidcHttpTimeoutMs },
-        }),
-      }),
+      LsaaiOidcProvider(
+        root,
+        config.oidcExtraScopes,
+        {
+          clientId: clientId,
+          clientSecret: clientSecret,
+          ...(config.oidcHttpTimeoutMs !== undefined && {
+            httpOptions: { timeout: config.oidcHttpTimeoutMs },
+          }),
+        },
+        config.oidcAcrValues,
+      ),
     ],
     session: { strategy: "jwt" },
     pages: { signIn: "/login" },
@@ -118,6 +130,7 @@ export async function getAuthOptions(): Promise<NextAuthOptions> {
       decode: defaultDecode,
     },
     callbacks: {
+      signIn: requireAcr(config.oidcAcrValues),
       jwt: extractJWT,
       session: extractSession,
     },
@@ -158,3 +171,30 @@ export const extractSession: NonNullable<
 export const extractProfile: OAuthConfig<Profile>["profile"] = (profile) => {
   return { id: profile.sub };
 };
+
+// Whether the authentication context the provider reports is one of the
+// required ones. No requirement means anything is accepted.
+export function isAcrAccepted(acr: unknown, required: string[]): boolean {
+  if (required.length === 0) return true;
+  return typeof acr === "string" && required.includes(acr);
+}
+
+// signIn callback enforcing the configured authentication context. acr_values
+// is only a request: the provider may still authenticate the user in a weaker
+// context (e.g. without a second factor), so the acr claim of the verified ID
+// token has to be checked before a session is created. NextAuth passes the ID
+// token claims as `profile` since the provider sets `idToken: true`.
+export function requireAcr(
+  required: string[],
+): NonNullable<NonNullable<NextAuthOptions["callbacks"]>["signIn"]> {
+  return async ({ profile }) => {
+    const acr = (profile as Profile | undefined)?.acr;
+    if (isAcrAccepted(acr, required)) return true;
+    console.warn(
+      `Sign-in rejected: acr ${JSON.stringify(acr ?? null)} returned, required one of ${JSON.stringify(required)}`,
+    );
+    // Returning a URL makes NextAuth redirect there without creating a
+    // session; the login page explains what went wrong.
+    return `/login?error=${ACR_NOT_ACCEPTED_ERROR}`;
+  };
+}

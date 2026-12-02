@@ -13,6 +13,17 @@ const oidcScope = z
     "Scope must be non-empty printable ASCII without spaces, quotes, or backslashes.",
   );
 
+// An authentication context class reference, e.g. the REFEDS MFA profile
+// "https://refeds.org/profile/mfa". Sent space separated in acr_values, so the
+// same character rules as for scopes apply.
+const oidcAcrValue = z
+  .string()
+  .min(1)
+  .regex(
+    /^[\x21\x23-\x5B\x5D-\x7E]+$/,
+    "ACR value must be non-empty printable ASCII without spaces, quotes, or backslashes.",
+  );
+
 const Config = z.strictObject({
   sdaBaseUrl: relaxedUrl,
   nextAuthSecretPath: z.string(),
@@ -21,6 +32,7 @@ const Config = z.strictObject({
   oidcClientIdPath: z.string(),
   oidcRoot: relaxedUrl,
   oidcExtraScopes: z.array(oidcScope).max(20).default([]),
+  oidcAcrValues: z.array(oidcAcrValue).max(10).default([]),
   oidcHttpTimeoutMs: z.number().int().positive().max(60_000).optional(),
   postLogoutRedirectUri: relaxedUrl.optional(),
   allowHttp: z.boolean().default(false),

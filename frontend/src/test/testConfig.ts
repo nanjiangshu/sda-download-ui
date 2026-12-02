@@ -6,5 +6,6 @@ export const testConfig = {
   oidcClientIdPath: "client-id-path",
   oidcRoot: "http://localhost:3002/oidc",
   oidcExtraScopes: [],
+  oidcAcrValues: [],
   allowHttp: false,
 };

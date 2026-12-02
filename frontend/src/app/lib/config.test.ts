@@ -11,7 +11,10 @@ vi.mock(import("server-only"), () => {
   return {};
 });
 
-const completeConfig: Omit<Config, "allowHttp" | "oidcExtraScopes"> = {
+const completeConfig: Omit<
+  Config,
+  "allowHttp" | "oidcExtraScopes" | "oidcAcrValues"
+> = {
   sdaBaseUrl: "https://test.local",
   nextAuthSecretPath: "/auth-secret",
   nextAuthUrl: "http://localhost:3002",
@@ -35,7 +38,40 @@ describe("config loading functions", () => {
       ...completeConfig,
       allowHttp: false,
       oidcExtraScopes: [],
+      oidcAcrValues: [],
     });
+  });
+
+  test("parse config defaults oidcAcrValues to an empty array", () => {
+    const result = parseConfig(JSON.stringify(completeConfig));
+    expect(result.oidcAcrValues).toEqual([]);
+  });
+
+  test("parse config accepts the REFEDS MFA profile as an acr value", () => {
+    const result = parseConfig(
+      JSON.stringify({
+        ...completeConfig,
+        oidcAcrValues: ["https://refeds.org/profile/mfa"],
+      }),
+    );
+    expect(result.oidcAcrValues).toEqual(["https://refeds.org/profile/mfa"]);
+  });
+
+  test("parse config rejects an acr value containing a space", () => {
+    expect(() =>
+      parseConfig(
+        JSON.stringify({
+          ...completeConfig,
+          oidcAcrValues: ["https://refeds.org/profile/mfa other"],
+        }),
+      ),
+    ).toThrow();
+  });
+
+  test("parse config rejects an empty acr value", () => {
+    expect(() =>
+      parseConfig(JSON.stringify({ ...completeConfig, oidcAcrValues: [""] })),
+    ).toThrow();
   });
 
   test("parse config accepts an explicit oidcExtraScopes list", () => {
