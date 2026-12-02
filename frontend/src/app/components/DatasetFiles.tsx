@@ -11,6 +11,31 @@ import { ItemSelector, useItemsPerPage } from "./ItemsPerPage";
 import { DownloadOptionsMenu } from "./DownloadOptionsMenu";
 import { filesize } from "filesize";
 import { getEstimatedFileSize } from "./FileSystemAccessBatchDownloadActions";
+import ColumnVisibilityMenu from "./ColumnVisibilityMenu";
+import { useColumnPreferences } from "./useColumnPreferences";
+
+// Columns of the files table, in display order. `label` is used in the
+// column menu and for accessible names; `header` is the visible header text.
+const FILE_COLUMNS = [
+  { key: "fileId", header: "File ID", label: "File ID" },
+  { key: "filePath", header: "Path", label: "Path" },
+  { key: "decryptedSize", header: "Decrypted size", label: "Decrypted size" },
+  { key: "checksums", header: "Checksums", label: "Checksums" },
+  { key: "downloadUrl", header: " ", label: "Download" },
+] as const;
+
+type FileColumn = (typeof FILE_COLUMNS)[number]["key"];
+
+const FILE_COLUMN_KEYS: FileColumn[] = FILE_COLUMNS.map((c) => c.key);
+const FILE_COLUMN_HEADERS = Object.fromEntries(
+  FILE_COLUMNS.map((c) => [c.key, c.header]),
+) as Record<FileColumn, string>;
+const FILE_COLUMN_LABELS = Object.fromEntries(
+  FILE_COLUMNS.map((c) => [c.key, c.label]),
+) as Record<FileColumn, string>;
+
+// Per-browser (not per-dataset) so the choice carries over between datasets.
+const FILE_COLUMNS_STORAGE_KEY = "sdad:dataset-files:columns";
 
 type DatasetFilesProps = {
   files: DatasetFile[];
@@ -32,6 +57,12 @@ export default function DatasetFiles({
   const [selectedFileIds, setSelectedFileIds] = useState<Set<string>>(
     new Set(),
   );
+  const {
+    preferences: columnPreferences,
+    toggleColumn,
+    setColumnWidths,
+    resetColumns,
+  } = useColumnPreferences(FILE_COLUMNS_STORAGE_KEY, FILE_COLUMN_KEYS);
 
   const reason =
     "Upload your Crypt4GH public key on the profile page to enable file downloads.";
@@ -230,27 +261,31 @@ export default function DatasetFiles({
           datasetId={datasetId}
           canDownload={canDownload}
         />
+        <div className="ms-md-auto">
+          <ColumnVisibilityMenu
+            columns={FILE_COLUMNS}
+            hiddenColumns={columnPreferences.hidden}
+            onToggleColumn={toggleColumn}
+            onReset={resetColumns}
+            canReset={
+              columnPreferences.hidden.length > 0 ||
+              Object.keys(columnPreferences.widths).length > 0
+            }
+          />
+        </div>
       </div>
       {currentFiles.length > 0 && (
         <Table
           data={currentFiles}
-          columns={[
-            "fileId",
-            "filePath",
-            "decryptedSize",
-            "checksums",
-            "downloadUrl",
-          ]}
+          columns={FILE_COLUMN_KEYS}
           getRowId={(file) => file.fileId}
           selectedIds={selectedFileIds}
           onToggleRow={toggleFileSelection}
-          headers={{
-            fileId: "File ID",
-            filePath: "Path",
-            decryptedSize: "Decrypted size",
-            checksums: "Checksums",
-            downloadUrl: " ",
-          }}
+          headers={FILE_COLUMN_HEADERS}
+          columnLabels={FILE_COLUMN_LABELS}
+          hiddenColumns={columnPreferences.hidden as FileColumn[]}
+          columnWidths={columnPreferences.widths}
+          onColumnWidthsChange={setColumnWidths}
         />
       )}
       <Pagination

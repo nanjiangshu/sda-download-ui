@@ -200,3 +200,74 @@ main {
 .col-w-actions {
   width: 12%;
 }
+
+// Resizable tables (dataset files, #262). Each header cell gets a drag
+// handle on its right edge; column widths are set on <col> elements via the
+// CSSOM so no inline style attributes are needed.
+.table-resizable {
+  th {
+    position: relative;
+  }
+
+  .col-select {
+    width: 4.5rem;
+  }
+
+  &.table-layout-fixed td {
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  // Once the user has sized the columns, truncated values (e.g. the file
+  // path) follow the column width instead of the default 18ch cap, leaving
+  // room for the copy-to-clipboard icon.
+  &.table-layout-fixed .clipboard-value-truncate {
+    max-width: calc(100% - 2rem);
+  }
+}
+
+// The handle is a wider hit area than it looks; its ::after is a short
+// grip line that is always visible so users can tell the edge is
+// draggable, and that grows to full height on hover, focus and drag.
+.column-resize-handle {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: 0.9rem;
+  z-index: 1;
+  cursor: col-resize;
+  touch-action: none;
+  user-select: none;
+
+  &::after {
+    content: "";
+    position: absolute;
+    top: 25%;
+    bottom: 25%;
+    right: 0.2rem;
+    width: 2px;
+    border-radius: 1px;
+    background-color: var(--bs-border-color);
+    transition:
+      top 0.1s,
+      bottom 0.1s,
+      background-color 0.1s;
+  }
+
+  &:hover::after,
+  &:focus-visible::after,
+  &:active::after {
+    top: 0;
+    bottom: 0;
+    background-color: $primary;
+  }
+
+  &:focus-visible {
+    outline: none;
+  }
+}
+
+.column-visibility-menu {
+  min-width: 14rem;
+}
