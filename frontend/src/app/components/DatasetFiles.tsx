@@ -5,12 +5,14 @@ import { type DatasetFile } from "../actions/datasets";
 import Pagination from "./Pagination";
 import { Table } from "./Table";
 import { ClipboardValue } from "./ClipboardValue";
+import { FilePathCell } from "./FilePathCell";
 import DatasetSize from "./DatasetSize";
 import InfoTooltip from "./InfoTooltip";
 import { ItemSelector, useItemsPerPage } from "./ItemsPerPage";
 import { DownloadOptionsMenu } from "./DownloadOptionsMenu";
 import { filesize } from "filesize";
 import { getEstimatedFileSize } from "./FileSystemAccessBatchDownloadActions";
+import { commonDirectoryPrefix } from "../lib/filePaths";
 
 type DatasetFilesProps = {
   files: DatasetFile[];
@@ -32,6 +34,16 @@ export default function DatasetFiles({
   const [selectedFileIds, setSelectedFileIds] = useState<Set<string>>(
     new Set(),
   );
+  const [showFullPaths, setShowFullPaths] = useState(false);
+  const [hideCommonPrefix, setHideCommonPrefix] = useState(true);
+
+  // Computed over all files (not just the filtered ones) so the shortened
+  // paths stay stable while the user types in the filter.
+  const commonPrefix = useMemo(
+    () => commonDirectoryPrefix(files.map((file) => file.filePath)),
+    [files],
+  );
+  const hiddenPrefix = hideCommonPrefix ? commonPrefix : "";
 
   const reason =
     "Upload your Crypt4GH public key on the profile page to enable file downloads.";
@@ -40,16 +52,11 @@ export default function DatasetFiles({
     fileId: file.fileId,
     rawFilePath: file.filePath,
     filePath: (
-      <ClipboardValue
-        value={file.filePath}
-        ariaLabel={`Copy ${file.filePath} to clipboard`}
-      >
-        <InfoTooltip content={file.filePath} monospace>
-          <span className="clipboard-value-truncate" tabIndex={0}>
-            {file.filePath}
-          </span>
-        </InfoTooltip>
-      </ClipboardValue>
+      <FilePathCell
+        filePath={file.filePath}
+        hiddenPrefix={hiddenPrefix}
+        expanded={showFullPaths}
+      />
     ),
     decryptedSize: <DatasetSize size={file.decryptedSize} className="" />,
     checksums: file.checksums.map((c) => (
@@ -232,7 +239,56 @@ export default function DatasetFiles({
         />
       </div>
       {currentFiles.length > 0 && (
+        <div
+          className="d-flex flex-column flex-md-row flex-wrap align-items-start align-items-md-center mb-2 column-gap-4 row-gap-1"
+          role="group"
+          aria-label="Path column display"
+        >
+          <div className="form-check form-switch mb-0">
+            <input
+              id="show-full-paths"
+              type="checkbox"
+              role="switch"
+              className="form-check-input"
+              checked={showFullPaths}
+              onChange={(event) => setShowFullPaths(event.target.checked)}
+              aria-controls="dataset-files-table"
+            />
+            <label className="form-check-label" htmlFor="show-full-paths">
+              Show full paths
+            </label>
+          </div>
+          {commonPrefix && (
+            <div className="form-check form-switch mb-0">
+              <input
+                id="hide-common-prefix"
+                type="checkbox"
+                role="switch"
+                className="form-check-input"
+                checked={hideCommonPrefix}
+                onChange={(event) => setHideCommonPrefix(event.target.checked)}
+                aria-controls="dataset-files-table"
+                aria-describedby="common-path-prefix"
+              />
+              <label className="form-check-label" htmlFor="hide-common-prefix">
+                Hide common path prefix
+              </label>
+            </div>
+          )}
+          {commonPrefix && (
+            <p
+              id="common-path-prefix"
+              className="mb-0 text-body-secondary small"
+            >
+              All paths start with{" "}
+              <code className="file-path-prefix">{commonPrefix}</code>
+            </p>
+          )}
+        </div>
+      )}
+      {currentFiles.length > 0 && (
         <Table
+          id="dataset-files-table"
           data={currentFiles}
           columns={[
             "fileId",
