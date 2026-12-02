@@ -176,6 +176,29 @@ The discussion narrows to three concrete approaches that, together, cover the fu
 
 **Delivers:** native folder tree, parallel transfers, per-file resume, multi-GB safe via streaming.
 
+#### As implemented: persisting partial files (folder mode)
+
+The current implementation (`frontend/src/app/components/fileSystemDownload*.ts`) differs from the sketch above: it runs on the page (no worker), keeps per-file state in a hidden `.sda-download-metadata` file in the chosen folder, and persists partial files as follows.
+
+A `FileSystemWritableFileStream` only writes to the real file on `close()`. Reopening a file with `keepExistingData: true` first copies the whole file into a `.crswap` swap file, so "close and reopen" costs time and disk writes in proportion to the file size so far (see issue #193). Flushing often that way does not scale to large files.
+
+So each file is stored as the target file plus a chain of hidden segment files, each written and closed once:
+
+```
+sample.cram.c4gh                          bytes [0, a)    written directly until the first flush
+.sample.cram.c4gh.sda-part-<a>            bytes [a, b)
+.sample.cram.c4gh.sda-part-<b>            bytes [b, ...)
+```
+
+- A segment is flushed (closed, which makes it durable) when **either** `FS_DOWNLOAD_FLUSH_INTERVAL_MS` (10 s) has passed with at least `FS_DOWNLOAD_FLUSH_MIN_BYTES` (1 MiB) pending, **or** `FS_DOWNLOAD_FLUSH_MAX_BYTES` (512 MiB) is pending. The time rule also fires while the connection is stalled. The constants are in `frontend/src/app/lib/constants.ts`; the decision is the pure function `shouldFlushDownloadSegment` in `fileSystemDownloadFlush.ts`.
+- On cancel or a network error, the bytes received so far are committed.
+- When the last byte arrives, the segments are appended to the target file in one pass and removed. A file that finishes before its first flush is written exactly once, as before.
+- On resume, the segment chain is found from the file sizes, and the download continues with `Range: bytes=<target size + segments>-` and `If-Range: <ETag>`. When a file restarts from byte zero (for example after the c4gh key changed), all its old segments are removed first.
+
+Cost: each byte is written to disk about twice (segment, then append), and the `close()` checks run over about twice the file size. This is bounded and no longer grows with the square of the file size. While the segments are appended, the progress bar already shows the bytes as downloaded.
+
+**Why not OPFS + `FileSystemSyncAccessHandle.flush()`:** `flush()` is only available for files in the Origin Private File System, inside a dedicated worker. The finished file must still end up in the user-chosen folder, so it would need the same final copy as segments do, plus a worker, storage quota handling (a dataset can be larger than the origin quota) and partial data that the user cannot see and that is lost when site data is cleared. Segment files give the same cheap, frequent flushes with today's APIs and keep all state in the chosen folder.
+
 #### Firefox / Safari 14.1+ path — ZIP streaming
 - Service Worker scoped to the app intercepts a virtual URL (e.g. `/__archive/dataset-123.zip`).
 - Returns a streamed `Response` whose body is a ZIP64 archive built on the fly with [`client-zip`](https://github.com/Touffy/client-zip) (STORE-only, no compression — files are already large/incompressible).
